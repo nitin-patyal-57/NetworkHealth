@@ -186,4 +186,82 @@ async function pollSnmpDevice(ip, community = 'public', timeoutMs = 1500) {
   }
 }
 
-module.exports = { lookupMacVendor, pollSnmpDevice };
+function isPrivateLanIp(ip) {
+  const parts = String(ip || '').split('.').map(Number);
+  if (parts.length !== 4 || parts.some(Number.isNaN)) return false;
+  if (parts[0] === 10) return true;
+  if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+  if (parts[0] === 192 && parts[1] === 168) return true;
+  return false;
+}
+
+function ipAndMaskToCidr(ip, mask) {
+  const toInt = s => s.split('.').reduce((a, o) => ((a << 8) | Number(o)) >>> 0, 0);
+  const maskInt = toInt(mask);
+  const bits = maskInt.toString(2).split('1').length - 1;
+  if (bits < 20 || bits > 30) return null;
+  const netInt = (toInt(ip) & maskInt) >>> 0;
+  const netIp = [(netInt >>> 24) & 255, (netInt >>> 16) & 255, (netInt >>> 8) & 255, netInt & 255].join('.');
+  return `${netIp}/${bits}`;
+}
+
+/**
+ * Query a router via SNMP for ALL LAN subnets configured on it (ipAddrTable)
+ * and ALL devices in the router's ARP table (ipNetToMediaTable).
+ */
+async function discoverRouterViaSnmp(routerIp, community = 'public', timeoutMs = 1500) {
+  const session = snmp.createSession(routerIp, community || 'public', {
+    port: 161,
+    retries: 0,
+    timeout: timeoutMs,
+    version: snmp.Version2c
+  });
+
+  try {
+    const sysVbs = await snmpGet(session, ['1.3.6.1.2.1.1.1.0', '1.3.6.1.2.1.1.5.0']);
+    const sysDescr = sysVbs[0] && !snmp.isVarbindError(sysVbs[0]) ? String(sysVbs[0].value || '') : '';
+    const sysName = sysVbs[1] && !snmp.isVarbindError(sysVbs[1]) ? String(sysVbs[1].value || '') : '';
+
+    const [addrIps, addrMasks, arpMacs, arpIps] = await Promise.all([
+      snmpSubtree(session, '1.3.6.1.2.1.4.20.1.1'),
+      snmpSubtree(session, '1.3.6.1.2.1.4.20.1.3'),
+      snmpSubtree(session, '1.3.6.1.2.1.4.22.1.2'),
+      snmpSubtree(session, '1.3.6.1.2.1.4.22.1.3')
+    ]);
+
+    const subnets = [];
+    const seenCidr = new Set();
+    for (let i = 0; i < addrIps.length; i++) {
+      const ip = String(addrIps[i]?.value || '');
+      const mask = String(addrMasks[i]?.value || '255.255.255.0');
+      if (!isPrivateLanIp(ip)) continue;
+      const cidr = ipAndMaskToCidr(ip, mask);
+      if (cidr && !seenCidr.has(cidr)) {
+        seenCidr.add(cidr);
+        subnets.push({ cidr, gatewayIp: ip, netmask: mask });
+      }
+    }
+
+    const arpEntries = [];
+    const seenIp = new Set();
+    for (let i = 0; i < arpIps.length; i++) {
+      const ip = String(arpIps[i]?.value || '');
+      if (!isPrivateLanIp(ip) || seenIp.has(ip)) continue;
+      const rawMac = arpMacs[i]?.value;
+      let mac = '';
+      if (Buffer.isBuffer(rawMac) && rawMac.length === 6) {
+        mac = Array.from(rawMac).map(b => b.toString(16).padStart(2, '0').toUpperCase()).join(':');
+      }
+      seenIp.add(ip);
+      arpEntries.push({ ip, mac });
+    }
+
+    return { reachable: true, sysDescr, sysName, subnets, arpEntries };
+  } catch (err) {
+    return { reachable: false, error: err.message, subnets: [], arpEntries: [] };
+  } finally {
+    try { session.close(); } catch {}
+  }
+}
+
+module.exports = { lookupMacVendor, pollSnmpDevice, discoverRouterViaSnmp };

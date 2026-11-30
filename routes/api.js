@@ -7,6 +7,7 @@ const { addClient } = require('../events');
 const {
   detectLocalNetworks,
   syncAttachedNetworks,
+  discoverFromRouterSnmp,
   scanSubnet,
   saveScanResults,
   checkDevice,
@@ -197,6 +198,20 @@ router.post('/networks/sync-attached', requireOperator, async (req, res) => {
     res.json({ ok: true, data: result });
   } catch (err) {
     res.status(500).json({ ok: false, error: { code: 'SYNC_ERROR', message: err.message } });
+  }
+});
+
+router.post('/networks/discover-router', requireOperator, async (req, res) => {
+  try {
+    const { routerIp, community = 'public' } = req.body || {};
+    if (!routerIp || !routerIp.trim()) {
+      return res.status(400).json({ ok: false, error: { code: 'VALIDATION', message: 'Router IP is required (e.g. 192.168.6.1).' } });
+    }
+    const result = await discoverFromRouterSnmp(routerIp.trim(), community.trim(), { autoScan: true, silentIfUnreachable: false });
+    await logAudit(req, 'DISCOVER_ROUTER_SNMP', routerIp.trim(), `Subnets=${result.subnetsFound}, ARP=${result.arpCount}`);
+    res.json({ ok: true, data: result });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: { code: 'ROUTER_SNMP_ERROR', message: err.message } });
   }
 });
 

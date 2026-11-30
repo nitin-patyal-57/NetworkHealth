@@ -1008,6 +1008,31 @@ window.deleteNetwork = async (id) => {
   try { await api(`/api/networks/${id}?deleteDevices=true`, { method: 'DELETE' }); await refreshAllData(); } catch (e) { alert(e.message); }
 };
 
+document.getElementById('discover-router-btn').onclick = async () => {
+  const defaultGw = state.networks[0]?.gateway_ip || '192.168.6.1';
+  const routerIp = prompt('Enter Gateway Router IP to query all LAN subnets & ARP devices via SNMP:', defaultGw);
+  if (!routerIp) return;
+  const community = prompt('SNMP Community String (usually "public"):', state.settings.default_snmp_community || 'public') || 'public';
+  const btn = document.getElementById('discover-router-btn');
+  btn.disabled = true; btn.textContent = 'Querying Router...';
+  try {
+    const res = await api('/api/networks/discover-router', {
+      method: 'POST',
+      body: JSON.stringify({ routerIp, community })
+    });
+    showPopupNotification({
+      title: 'Router LAN Discovery Complete',
+      message: `Found ${res.subnetsFound} router LAN subnet(s) and ${res.arpCount} ARP devices.`,
+      severity: 'resolved'
+    });
+    await refreshAllData();
+  } catch (e) {
+    showPopupNotification({ title: 'Router SNMP Discovery', message: e.message, severity: 'warning', sticky: true });
+  } finally {
+    btn.disabled = false; btn.textContent = 'Discover Router LANs (SNMP)';
+  }
+};
+
 document.getElementById('sync-lan-btn').onclick = async () => {
   const btn = document.getElementById('sync-lan-btn');
   btn.disabled = true; btn.textContent = 'Syncing LANs...';

@@ -6,7 +6,7 @@ const { exec } = require('child_process');
 const { run, get, all } = require('./database');
 const { sendAlertEmail } = require('./emailer');
 const { broadcast } = require('./events');
-const { lookupMacVendor, pollSnmpDevice } = require('./snmp');
+const { lookupMacVendor, pollSnmpDevice, discoverRouterViaSnmp } = require('./snmp');
 
 function isWindows() {
   return process.platform === 'win32';
@@ -990,6 +990,12 @@ async function syncAttachedNetworks({ forceRescan = false, detectedOverride = nu
         const results = await scanSubnet(netRow.cidr, timeout, netRow.network_id);
         const summary = await saveScanResults(netRow.cidr, results, netRow.network_id, netRow.gateway_ip || iface.gatewayGuess, netRow.zone);
         actions.push({ cidr: netRow.cidr, isNew: isNewToDb, online: summary.online, total: summary.total });
+
+        // Also query gateway router via SNMP (if enabled) for any secondary LAN subnets/VLANs
+        const gwIp = netRow.gateway_ip || iface.gatewayGuess;
+        if (gwIp && (isNewToDb || justAttached || forceRescan)) {
+          await discoverFromRouterSnmp(gwIp, settings.default_snmp_community || 'public', { autoScan: true, silentIfUnreachable: true });
+        }
       }
     }
 
@@ -1010,9 +1016,75 @@ async function syncAttachedNetworks({ forceRescan = false, detectedOverride = nu
   }
 }
 
+/**
+ * Query a router via SNMP to fetch ALL LAN subnets & ARP clients connected to that router
+ */
+async function discoverFromRouterSnmp(routerIp, community = 'public', { autoScan = true, silentIfUnreachable = false } = {}) {
+  const res = await discoverRouterViaSnmp(routerIp, community, 1600);
+  if (!res.reachable) {
+    if (!silentIfUnreachable) {
+      throw new Error(`Router ${routerIp} did not respond to SNMP ("${community}"). Enable SNMP on your router, connect via wired LAN if Wi-Fi isolation is active, or add each router LAN subnet manually via + Add Network.`);
+    }
+    return { reachable: false, subnetsAdded: 0, devicesImported: 0 };
+  }
+
+  const now = new Date().toISOString();
+  const settings = await getSettingsMap();
+  const timeout = parseInt(settings.ping_timeout || '1500', 10);
+  let subnetsAdded = 0;
+  let devicesImported = 0;
+
+  let routerDev = await get('SELECT device_id FROM devices WHERE ip_address = ?', [routerIp]);
+  const routerId = routerDev ? routerDev.device_id : '';
+
+  for (const s of res.subnets) {
+    let netRow = await get('SELECT * FROM networks WHERE cidr = ?', [s.cidr]);
+    if (!netRow) {
+      const networkId = 'NET-' + Date.now() + '-' + Math.floor(Math.random() * 1000);
+      await run(
+        `INSERT INTO networks (network_id, name, cidr, gateway_ip, zone, description, is_active, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+        [networkId, `Router LAN (${s.cidr})`, s.cidr, s.gatewayIp, 'Router LAN', `Discovered via SNMP from ${routerIp}`, now, now]
+      );
+      netRow = await get('SELECT * FROM networks WHERE network_id = ?', [networkId]);
+      subnetsAdded++;
+      broadcast('network_attached', { network: netRow, interface: 'Router SNMP', serverIp: s.gatewayIp, cidr: s.cidr, gateway: s.gatewayIp });
+    }
+    if (autoScan) {
+      const scanRes = await scanSubnet(netRow.cidr, timeout, netRow.network_id);
+      await saveScanResults(netRow.cidr, scanRes, netRow.network_id, s.gatewayIp, netRow.zone);
+    }
+  }
+
+  // Import router's own ARP table entries (includes LAN/Wi-Fi devices that block ping)
+  for (const entry of res.arpEntries) {
+    const existing = await get('SELECT device_id FROM devices WHERE ip_address = ?', [entry.ip]);
+    const vendor = lookupMacVendor(entry.mac);
+    if (!existing) {
+      const deviceId = 'DEV-' + Date.now() + '-' + Math.floor(Math.random() * 100000);
+      await run(
+        `INSERT INTO devices (
+          device_id, network_id, parent_device_id, ip_address, name, type, zone,
+          mac_address, vendor, status, is_monitored, created_at, updated_at
+        ) VALUES (?, '', ?, ?, ?, 'device', 'Router LAN', ?, ?, 'online', 1, ?, ?)`,
+        [deviceId, routerId, entry.ip, `Device-${entry.ip.split('.').slice(-2).join('-')}`, entry.mac, vendor, now, now]
+      );
+      devicesImported++;
+    } else if (entry.mac) {
+      await run(
+        `UPDATE devices SET mac_address=CASE WHEN mac_address='' THEN ? ELSE mac_address END, vendor=CASE WHEN vendor='' THEN ? ELSE vendor END WHERE device_id=?`,
+        [entry.mac, vendor, existing.device_id]
+      );
+    }
+  }
+
+  return { reachable: true, sysName: res.sysName, subnetsFound: res.subnets.length, subnetsAdded, arpCount: res.arpEntries.length, devicesImported };
+}
+
 module.exports = {
   detectLocalNetworks,
   syncAttachedNetworks,
+  discoverFromRouterSnmp,
   pingIp,
   checkTcpPort,
   scanSubnet,
