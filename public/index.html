@@ -387,6 +387,7 @@
             <p>Add office VLANs, production line subnets (up to /20 = 4,094 hosts), or auto-detect this server's LAN.</p>
           </div>
           <div class="header-actions">
+            <button id="sync-lan-btn" class="btn btn-secondary">Sync Attached LANs</button>
             <button id="detect-network-btn" class="btn btn-secondary">Detect Server Network</button>
             <button id="open-add-network-btn" class="btn btn-primary">+ Add Network</button>
           </div>
@@ -538,7 +539,11 @@
                 <div class="form-group"><label>Ping Timeout (ms)</label><input type="number" id="set-timeout" min="500" max="10000" /></div>
                 <div class="form-group"><label>Slow Threshold (ms)</label><input type="number" id="set-slow-ms" min="50" max="10000" /></div>
               </div>
-              <div class="form-group"><label>Default Escalation Email (IT Head / Plant Manager)</label><input type="text" id="set-default-esc-email" placeholder="it-head@company.com" /></div>
+              <div class="form-row">
+                <div class="form-group"><label>Default Escalation Email (IT Head / Plant Manager)</label><input type="text" id="set-default-esc-email" placeholder="it-head@company.com" /></div>
+                <div class="form-group"><label>LAN Auto Re-Scan (minutes, 0=off)</label><input type="number" id="set-rescan-mins" min="0" max="1440" /></div>
+              </div>
+              <div class="form-check"><input type="checkbox" id="set-auto-lan" /><label for="set-auto-lan">Auto-detect &amp; scan when LAN cable/network is attached</label></div>
               <div class="form-check"><input type="checkbox" id="set-alert-down" /><label for="set-alert-down">Alert when device/router goes offline</label></div>
               <div class="form-check"><input type="checkbox" id="set-alert-slow" /><label for="set-alert-slow">Alert when latency exceeds threshold</label></div>
               <div class="form-check"><input type="checkbox" id="set-alert-recovery" /><label for="set-alert-recovery">Send recovery email when device comes back online</label></div>

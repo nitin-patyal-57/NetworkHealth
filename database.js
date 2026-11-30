@@ -275,7 +275,9 @@ async function init() {
     'alert_on_recovery': 'true',
     'escalation_enabled': 'true',
     'default_escalation_email': '',
-    'slow_threshold_ms': '350'
+    'slow_threshold_ms': '350',
+    'auto_discover_lan': 'true',
+    'auto_rescan_minutes': '5'
   };
   for (const [key, value] of Object.entries(defaultSettings)) {
     const existing = await get('SELECT key FROM settings WHERE key = ?', [key]);

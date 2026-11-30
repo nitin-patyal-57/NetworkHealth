@@ -181,6 +181,16 @@ function connectSSE() {
     document.getElementById('scan-bar-fill').style.width = `${pct}%`;
   });
 
+  es.addEventListener('network_attached', (e) => {
+    const info = JSON.parse(e.data);
+    showPopupNotification({
+      title: 'LAN Attached & Discovered',
+      message: `Detected ${info.interface} (${info.cidr}). Fetching connected devices for dashboard...`,
+      severity: 'resolved'
+    });
+    refreshAllData();
+  });
+
   es.addEventListener('scan_complete', (e) => {
     const s = JSON.parse(e.data);
     document.getElementById('scan-banner').classList.add('hidden');
@@ -280,6 +290,8 @@ async function loadSettings() {
   document.getElementById('set-timeout').value = state.settings.ping_timeout || '2000';
   document.getElementById('set-slow-ms').value = state.settings.slow_threshold_ms || '350';
   document.getElementById('set-default-esc-email').value = state.settings.default_escalation_email || '';
+  document.getElementById('set-rescan-mins').value = state.settings.auto_rescan_minutes ?? '5';
+  document.getElementById('set-auto-lan').checked = state.settings.auto_discover_lan !== 'false';
   document.getElementById('set-alert-down').checked = state.settings.alert_on_down === 'true';
   document.getElementById('set-alert-slow').checked = state.settings.alert_on_slow === 'true';
   document.getElementById('set-alert-recovery').checked = state.settings.alert_on_recovery === 'true';
@@ -892,6 +904,16 @@ window.deleteNetwork = async (id) => {
   try { await api(`/api/networks/${id}?deleteDevices=true`, { method: 'DELETE' }); await refreshAllData(); } catch (e) { alert(e.message); }
 };
 
+document.getElementById('sync-lan-btn').onclick = async () => {
+  const btn = document.getElementById('sync-lan-btn');
+  btn.disabled = true; btn.textContent = 'Syncing LANs...';
+  try {
+    await api('/api/networks/sync-attached', { method: 'POST' });
+    await refreshAllData();
+  } catch (e) { alert(e.message); }
+  finally { btn.disabled = false; btn.textContent = 'Sync Attached LANs'; }
+};
+
 document.getElementById('detect-network-btn').onclick = async () => {
   try {
     const list = await api('/api/networks/detect');
@@ -1115,6 +1137,8 @@ document.getElementById('monitor-settings-form').onsubmit = async (e) => {
         ping_timeout: document.getElementById('set-timeout').value,
         slow_threshold_ms: document.getElementById('set-slow-ms').value,
         default_escalation_email: document.getElementById('set-default-esc-email').value,
+        auto_rescan_minutes: document.getElementById('set-rescan-mins').value,
+        auto_discover_lan: document.getElementById('set-auto-lan').checked ? 'true' : 'false',
         alert_on_down: document.getElementById('set-alert-down').checked ? 'true' : 'false',
         alert_on_slow: document.getElementById('set-alert-slow').checked ? 'true' : 'false',
         alert_on_recovery: document.getElementById('set-alert-recovery').checked ? 'true' : 'false',

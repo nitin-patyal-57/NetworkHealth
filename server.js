@@ -3,7 +3,7 @@ const express = require('express');
 const session = require('express-session');
 const path = require('path');
 const cors = require('cors');
-const { init } = require('./database');
+const { init, run } = require('./database');
 
 const app = express();
 const PORT = process.env.PORT || 8000;
@@ -42,11 +42,13 @@ app.get('*', (req, res) => {
 });
 
 let monitoringTimer = null;
+let lanWatcherTimer = null;
 
 async function startMonitoring() {
-  const { runMonitoringSweep, getSettingsMap } = require('./scanner');
+  const { runMonitoringSweep, syncAttachedNetworks, getSettingsMap } = require('./scanner');
 
-  async function tick() {
+  // 24x7 Health Sweep Loop
+  async function monitorTick() {
     let intervalSec = 30;
     try {
       const settings = await getSettingsMap();
@@ -55,21 +57,45 @@ async function startMonitoring() {
     } catch (e) {
       console.error('Monitoring sweep error:', e.message);
     } finally {
-      monitoringTimer = setTimeout(tick, intervalSec * 1000);
+      monitoringTimer = setTimeout(monitorTick, intervalSec * 1000);
     }
   }
 
-  monitoringTimer = setTimeout(tick, 3000);
+  // 24x7 Plug-and-Play LAN Attach & Periodic Discovery Loop (every 12s)
+  async function lanWatchTick() {
+    try {
+      await syncAttachedNetworks({ forceRescan: false });
+      // Keep scan_logs pruned for multi-month 24x7 uptime
+      await run('DELETE FROM scan_logs WHERE scan_id NOT IN (SELECT scan_id FROM scan_logs ORDER BY scanned_at DESC LIMIT 500)');
+    } catch (e) {
+      console.error('LAN watcher error:', e.message);
+    } finally {
+      lanWatcherTimer = setTimeout(lanWatchTick, 12000);
+    }
+  }
+
+  // Run initial LAN attach detection almost immediately on boot, then health sweep
+  lanWatcherTimer = setTimeout(lanWatchTick, 1500);
+  monitoringTimer = setTimeout(monitorTick, 5000);
 }
+
+// Harden against transient network exceptions during 24x7 operation
+process.on('uncaughtException', (err) => {
+  console.error('[24x7 UncaughtException]', err.stack || err.message);
+});
+process.on('unhandledRejection', (reason) => {
+  console.error('[24x7 UnhandledRejection]', reason);
+});
 
 init().then(() => {
   app.listen(PORT, HOST, () => {
     console.log('================================================');
-    console.log('  Company Enterprise Network Monitor');
+    console.log('  Company Enterprise Network Monitor (24x7)');
     console.log('================================================');
     console.log('Local access:   http://localhost:' + PORT);
     console.log('Network access: http://0.0.0.0:' + PORT);
     console.log('Default login:  admin@local / admin123');
+    console.log('LAN Auto-Sync:  Active (watches attached LANs)');
     console.log('================================================');
   });
   startMonitoring();
@@ -80,5 +106,11 @@ init().then(() => {
 
 process.on('SIGINT', () => {
   if (monitoringTimer) clearTimeout(monitoringTimer);
+  if (lanWatcherTimer) clearTimeout(lanWatcherTimer);
+  process.exit(0);
+});
+process.on('SIGTERM', () => {
+  if (monitoringTimer) clearTimeout(monitoringTimer);
+  if (lanWatcherTimer) clearTimeout(lanWatcherTimer);
   process.exit(0);
 });

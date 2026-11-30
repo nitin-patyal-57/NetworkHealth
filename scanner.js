@@ -55,23 +55,58 @@ async function runWithConcurrency(items, concurrency, fn) {
 }
 
 /**
- * Detect active IPv4 LAN interfaces on the server
+ * Read active default gateways from OS routing table
  */
-function detectLocalNetworks() {
+function getDefaultGateways() {
+  return new Promise((resolve) => {
+    const cmd = isWindows() ? 'route print 0.0.0.0' : 'ip route show default';
+    exec(cmd, { timeout: 2500 }, (err, stdout) => {
+      const gateways = [];
+      if (err || !stdout) return resolve(gateways);
+      for (const line of stdout.split(/\r?\n/)) {
+        if (isWindows()) {
+          const m = line.match(/0\.0\.0\.0\s+0\.0\.0\.0\s+(\d+\.\d+\.\d+\.\d+)\s+(\d+\.\d+\.\d+\.\d+)/);
+          if (m) gateways.push({ gateway: m[1], localIp: m[2] });
+        } else {
+          const m = line.match(/default\s+via\s+(\d+\.\d+\.\d+\.\d+)/);
+          if (m) gateways.push({ gateway: m[1], localIp: '' });
+        }
+      }
+      resolve(gateways);
+    });
+  });
+}
+
+/**
+ * Detect active IPv4 LAN interfaces on the server (ignoring loopback & 169.254.x.x APIPA)
+ */
+async function detectLocalNetworks() {
   const interfaces = os.networkInterfaces();
+  const gateways = await getDefaultGateways();
   const detected = [];
   const seen = new Set();
 
   for (const [ifaceName, addrs] of Object.entries(interfaces)) {
     for (const addr of addrs || []) {
       if (addr.family === 'IPv4' && !addr.internal) {
+        if (addr.address.startsWith('169.254.') || addr.address === '0.0.0.0') continue;
         const bits = netmaskToCidrBits(addr.netmask);
+        // Cap auto-detected broadcast scan size at /22 (1022 hosts) if OS uses huge virtual mask
+        const scanBits = Math.max(bits, 22);
         const ipInt = ipToInt(addr.address);
-        const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
+        const mask = (~0 << (32 - scanBits)) >>> 0;
         const networkInt = (ipInt & mask) >>> 0;
         const networkIp = intToIp(networkInt);
-        const cidr = `${networkIp}/${bits}`;
-        const gatewayGuess = intToIp((networkInt + 1) >>> 0);
+        const cidr = `${networkIp}/${scanBits}`;
+
+        const gwMatch = gateways.find(g => g.localIp === addr.address) || gateways[0];
+        let gatewayGuess = intToIp((networkInt + 1) >>> 0);
+        if (gwMatch && ipToInt(gwMatch.gateway) !== null) {
+          const gwInt = ipToInt(gwMatch.gateway);
+          if ((gwInt & mask) >>> 0 === networkInt) {
+            gatewayGuess = gwMatch.gateway;
+          }
+        }
 
         if (!seen.has(cidr)) {
           seen.add(cidr);
@@ -766,8 +801,91 @@ async function getSettingsMap() {
   return map;
 }
 
+let lanSyncInProgress = false;
+const knownAttachedCidrs = new Set();
+
+/**
+ * Automatically detect newly attached LANs (e.g. Ethernet plugged into the 24x7 PC),
+ * register them if missing, scan all connected devices, and periodically re-scan for new connections.
+ */
+async function syncAttachedNetworks({ forceRescan = false, detectedOverride = null } = {}) {
+  if (lanSyncInProgress) return { skipped: true };
+  lanSyncInProgress = true;
+  const actions = [];
+  try {
+    const settings = await getSettingsMap();
+    if (!forceRescan && settings.auto_discover_lan === 'false') {
+      return { skipped: true, reason: 'disabled' };
+    }
+
+    const detected = detectedOverride || await detectLocalNetworks();
+    const timeout = parseInt(settings.ping_timeout || '1500', 10);
+    const rescanMinutes = Math.max(0, parseInt(settings.auto_rescan_minutes || '5', 10) || 0);
+    const nowIso = new Date().toISOString();
+
+    for (const iface of detected) {
+      let netRow = await get('SELECT * FROM networks WHERE cidr = ?', [iface.cidr]);
+      const isNewToDb = !netRow;
+      const justAttached = !knownAttachedCidrs.has(iface.cidr);
+      knownAttachedCidrs.add(iface.cidr);
+
+      if (isNewToDb) {
+        const networkId = 'NET-' + Date.now() + '-' + Math.floor(Math.random() * 1000);
+        const zoneName = iface.interface || 'Company LAN';
+        await run(
+          `INSERT INTO networks (network_id, name, cidr, gateway_ip, zone, vlan_id, description, is_active, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, '', ?, 1, ?, ?)`,
+          [
+            networkId,
+            `${iface.interface} (${iface.cidr})`,
+            iface.cidr,
+            iface.gatewayGuess || '',
+            zoneName,
+            `Auto-detected from ${iface.serverIp}`,
+            nowIso,
+            nowIso
+          ]
+        );
+        netRow = await get('SELECT * FROM networks WHERE network_id = ?', [networkId]);
+        broadcast('network_attached', {
+          network: netRow,
+          interface: iface.interface,
+          serverIp: iface.serverIp,
+          cidr: iface.cidr,
+          gateway: iface.gatewayGuess
+        });
+      }
+
+      const lastScanMs = netRow.last_scanned_at ? new Date(netRow.last_scanned_at).getTime() : 0;
+      const dueForRescan = rescanMinutes > 0 && (Date.now() - lastScanMs >= rescanMinutes * 60 * 1000);
+
+      if (forceRescan || isNewToDb || justAttached || dueForRescan) {
+        const results = await scanSubnet(netRow.cidr, timeout, netRow.network_id);
+        const summary = await saveScanResults(netRow.cidr, results, netRow.network_id, netRow.gateway_ip || iface.gatewayGuess, netRow.zone);
+        actions.push({ cidr: netRow.cidr, isNew: isNewToDb, online: summary.online, total: summary.total });
+      }
+    }
+
+    // Remove unplugged interfaces from active attached set so re-plugging triggers immediate rescan
+    const currentCidrs = new Set(detected.map(d => d.cidr));
+    for (const oldCidr of Array.from(knownAttachedCidrs)) {
+      if (!currentCidrs.has(oldCidr)) {
+        knownAttachedCidrs.delete(oldCidr);
+      }
+    }
+
+    return { detected: detected.length, scanned: actions };
+  } catch (e) {
+    console.error('LAN auto-sync error:', e.message);
+    return { error: e.message };
+  } finally {
+    lanSyncInProgress = false;
+  }
+}
+
 module.exports = {
   detectLocalNetworks,
+  syncAttachedNetworks,
   pingIp,
   checkTcpPort,
   scanSubnet,

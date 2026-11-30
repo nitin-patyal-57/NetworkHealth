@@ -4,7 +4,8 @@
   "description": "Company Network Monitor - Self-hosted device discovery, mapping and alerting",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "start:24x7": "node watchdog.js"
   },
   "dependencies": {
     "express": "^4.18.2",

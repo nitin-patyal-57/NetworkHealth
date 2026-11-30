@@ -6,6 +6,7 @@ const { requireLogin, requireOperator, requireAdmin } = require('./auth');
 const { addClient } = require('../events');
 const {
   detectLocalNetworks,
+  syncAttachedNetworks,
   scanSubnet,
   saveScanResults,
   checkDevice,
@@ -133,11 +134,21 @@ router.get('/dashboard', async (req, res) => {
 });
 
 // Networks
-router.get('/networks/detect', (req, res) => {
+router.get('/networks/detect', async (req, res) => {
   try {
-    res.json({ ok: true, data: detectLocalNetworks() });
+    res.json({ ok: true, data: await detectLocalNetworks() });
   } catch (err) {
     res.status(500).json({ ok: false, error: { code: 'DETECT_ERROR', message: err.message } });
+  }
+});
+
+router.post('/networks/sync-attached', requireOperator, async (req, res) => {
+  try {
+    const result = await syncAttachedNetworks({ forceRescan: true });
+    await logAudit(req, 'SYNC_ATTACHED_LAN', 'auto-detect', JSON.stringify(result));
+    res.json({ ok: true, data: result });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: { code: 'SYNC_ERROR', message: err.message } });
   }
 });
 
