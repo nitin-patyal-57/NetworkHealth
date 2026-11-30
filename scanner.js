@@ -1,0 +1,784 @@
+const os = require('os');
+const net = require('net');
+const dgram = require('dgram');
+const dns = require('dns').promises;
+const { exec } = require('child_process');
+const { run, get, all } = require('./database');
+const { sendAlertEmail } = require('./emailer');
+const { broadcast } = require('./events');
+
+function isWindows() {
+  return process.platform === 'win32';
+}
+
+function ipToInt(ip) {
+  const parts = String(ip || '').trim().split('.').map(Number);
+  if (parts.length !== 4 || parts.some(n => Number.isNaN(n) || n < 0 || n > 255)) {
+    return null;
+  }
+  return ((parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]) >>> 0;
+}
+
+function intToIp(intVal) {
+  return [
+    (intVal >>> 24) & 0xFF,
+    (intVal >>> 16) & 0xFF,
+    (intVal >>> 8) & 0xFF,
+    intVal & 0xFF
+  ].join('.');
+}
+
+function netmaskToCidrBits(netmask) {
+  const intVal = ipToInt(netmask);
+  if (intVal === null) return 24;
+  return intVal.toString(2).split('1').length - 1;
+}
+
+/**
+ * Concurrency pool so 500+ company & production-line devices are monitored in seconds
+ */
+async function runWithConcurrency(items, concurrency, fn) {
+  const results = new Array(items.length);
+  let idx = 0;
+  const limit = Math.max(1, Math.min(concurrency || 40, items.length || 1));
+
+  async function worker() {
+    while (true) {
+      const current = idx++;
+      if (current >= items.length) break;
+      results[current] = await fn(items[current], current);
+    }
+  }
+
+  await Promise.all(Array.from({ length: limit }, () => worker()));
+  return results;
+}
+
+/**
+ * Detect active IPv4 LAN interfaces on the server
+ */
+function detectLocalNetworks() {
+  const interfaces = os.networkInterfaces();
+  const detected = [];
+  const seen = new Set();
+
+  for (const [ifaceName, addrs] of Object.entries(interfaces)) {
+    for (const addr of addrs || []) {
+      if (addr.family === 'IPv4' && !addr.internal) {
+        const bits = netmaskToCidrBits(addr.netmask);
+        const ipInt = ipToInt(addr.address);
+        const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
+        const networkInt = (ipInt & mask) >>> 0;
+        const networkIp = intToIp(networkInt);
+        const cidr = `${networkIp}/${bits}`;
+        const gatewayGuess = intToIp((networkInt + 1) >>> 0);
+
+        if (!seen.has(cidr)) {
+          seen.add(cidr);
+          detected.push({
+            interface: ifaceName,
+            serverIp: addr.address,
+            netmask: addr.netmask,
+            cidr,
+            gatewayGuess
+          });
+        }
+      }
+    }
+  }
+  return detected;
+}
+
+/**
+ * Expand CIDR (/20 to /32) into host IPs (up to 4,094 hosts for large 500+ device company LANs)
+ */
+function cidrToIps(cidr) {
+  if (!cidr || typeof cidr !== 'string' || !cidr.includes('/')) {
+    throw new Error('Invalid CIDR format. Example: 192.168.1.0/24 or 10.10.0.0/22');
+  }
+  const [ipPart, bitsPart] = cidr.trim().split('/');
+  const bits = parseInt(bitsPart, 10);
+  if (Number.isNaN(bits) || bits < 20 || bits > 32) {
+    throw new Error('Subnet prefix must be between /20 (4,094 hosts) and /32.');
+  }
+  const ipInt = ipToInt(ipPart.trim());
+  if (ipInt === null) {
+    throw new Error('Invalid IPv4 network address.');
+  }
+  if (bits === 32) {
+    return [intToIp(ipInt)];
+  }
+  const mask = (~0 << (32 - bits)) >>> 0;
+  const network = (ipInt & mask) >>> 0;
+  const broadcast = (network | (~mask >>> 0)) >>> 0;
+  const ips = [];
+  for (let i = network + 1; i < broadcast; i++) {
+    ips.push(intToIp(i >>> 0));
+  }
+  return ips;
+}
+
+function pingIp(ip, timeoutMs = 2000) {
+  return new Promise((resolve) => {
+    const start = Date.now();
+    const cmd = isWindows()
+      ? `ping -n 1 -w ${timeoutMs} ${ip}`
+      : `ping -c 1 -W ${Math.max(1, Math.ceil(timeoutMs / 1000))} ${ip}`;
+
+    exec(cmd, { timeout: timeoutMs + 2000 }, (error, stdout) => {
+      const elapsed = Date.now() - start;
+      const out = (stdout || '').toString();
+      const lower = out.toLowerCase();
+      const alive = !error && (lower.includes('ttl=') || lower.includes('bytes from'));
+      let rtt = elapsed;
+      const match = out.match(/time[=<]\s*(\d+(?:\.\d+)?)\s*ms/i);
+      if (match) {
+        rtt = Math.max(1, Math.round(parseFloat(match[1])));
+      }
+      resolve({ alive, ms: alive ? rtt : 0 });
+    });
+  });
+}
+
+function checkTcpPort(ip, port, timeoutMs = 2000) {
+  return new Promise((resolve) => {
+    if (!port || port <= 0) return resolve({ open: true, ms: 0 });
+    const start = Date.now();
+    const socket = new net.Socket();
+    let settled = false;
+
+    const finish = (open) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve({ open, ms: open ? Math.max(1, Date.now() - start) : 0 });
+    };
+
+    socket.setTimeout(timeoutMs);
+    socket.on('connect', () => finish(true));
+    socket.on('timeout', () => finish(false));
+    socket.on('error', () => finish(false));
+    socket.connect(port, ip);
+  });
+}
+
+function getArpTable() {
+  return new Promise((resolve) => {
+    exec('arp -a', { timeout: 3000 }, (error, stdout) => {
+      const map = new Map();
+      if (error || !stdout) return resolve(map);
+      for (const line of stdout.split(/\r?\n/)) {
+        const match = line.match(/(\d+\.\d+\.\d+\.\d+)\s+([0-9a-fA-F:-]{17})/);
+        if (match) {
+          map.set(match[1], match[2].replace(/-/g, ':').toUpperCase());
+        }
+      }
+      resolve(map);
+    });
+  });
+}
+
+async function resolveHostname(ip) {
+  try {
+    const hostnames = await Promise.race([
+      dns.reverse(ip),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 600))
+    ]);
+    return hostnames && hostnames[0] ? hostnames[0] : '';
+  } catch {
+    return '';
+  }
+}
+
+async function scanSubnet(subnet, timeoutMs = 1500, networkId = '') {
+  const ips = cidrToIps(subnet);
+  const results = new Array(ips.length);
+  const batchSize = 48;
+  let onlineCount = 0;
+
+  broadcast('scan_progress', { networkId, subnet, scanned: 0, total: ips.length, online: 0 });
+
+  for (let i = 0; i < ips.length; i += batchSize) {
+    const batch = ips.slice(i, i + batchSize);
+    const batchRes = await Promise.all(batch.map(ip => pingIp(ip, timeoutMs)));
+    batchRes.forEach((r, idx) => {
+      if (r.alive) onlineCount++;
+      results[i + idx] = { ip: batch[idx], alive: r.alive, ms: r.ms };
+    });
+
+    broadcast('scan_progress', {
+      networkId,
+      subnet,
+      scanned: Math.min(i + batchSize, ips.length),
+      total: ips.length,
+      online: onlineCount
+    });
+  }
+
+  return results;
+}
+
+async function saveScanResults(subnet, results, networkId = '', gatewayIp = '', defaultZone = 'General') {
+  const scanId = 'SCAN-' + Date.now();
+  const now = new Date().toISOString();
+  const aliveResults = results.filter(r => r.alive);
+  const arpMap = await getArpTable();
+
+  let zone = defaultZone;
+  if (networkId) {
+    const netRow = await get('SELECT zone FROM networks WHERE network_id = ?', [networkId]);
+    if (netRow && netRow.zone) zone = netRow.zone;
+    await run('UPDATE networks SET last_scanned_at = ?, updated_at = ? WHERE network_id = ?', [now, now, networkId]);
+  }
+
+  await run(
+    'INSERT INTO scan_logs (scan_id, network_id, subnet, devices_found, devices_online, scanned_at) VALUES (?, ?, ?, ?, ?, ?)',
+    [scanId, networkId, subnet, results.length, aliveResults.length, now]
+  );
+
+  const hostnameMap = new Map();
+  await runWithConcurrency(aliveResults, 25, async (r) => {
+    const h = await resolveHostname(r.ip);
+    if (h) hostnameMap.set(r.ip, h);
+  });
+
+  const routerIp = gatewayIp || (aliveResults.find(r => r.ip.endsWith('.1')) || aliveResults.find(r => r.ip.endsWith('.254')))?.ip || '';
+  let routerDeviceId = '';
+  if (routerIp) {
+    const existingRouter = await get('SELECT device_id FROM devices WHERE ip_address = ?', [routerIp]);
+    if (existingRouter) routerDeviceId = existingRouter.device_id;
+  }
+
+  for (const r of aliveResults) {
+    const existing = await get('SELECT device_id, mac_address, hostname FROM devices WHERE ip_address = ?', [r.ip]);
+    const mac = arpMap.get(r.ip) || '';
+    const hostname = hostnameMap.get(r.ip) || '';
+    const isGateway = routerIp && r.ip === routerIp;
+
+    if (!existing) {
+      const deviceId = 'DEV-' + Date.now() + '-' + Math.floor(Math.random() * 100000);
+      const inferredType = isGateway ? 'router' : 'device';
+      const criticality = isGateway ? 'critical' : 'normal';
+      const defaultName = isGateway
+        ? `Gateway Router (${r.ip})`
+        : (hostname ? hostname.split('.')[0] : `Device-${r.ip.split('.').slice(-2).join('-')}`);
+
+      await run(
+        `INSERT INTO devices (
+          device_id, network_id, parent_device_id, ip_address, name, hostname, type, zone, criticality,
+          mac_address, status, response_ms, last_seen, is_monitored, uptime_checks, uptime_success,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?, 1, 1, 1, ?, ?)`,
+        [
+          deviceId, networkId, isGateway ? '' : routerDeviceId, r.ip, defaultName, hostname,
+          inferredType, zone, criticality, mac, r.ms, now, now, now
+        ]
+      );
+      if (isGateway) routerDeviceId = deviceId;
+    } else {
+      await run(
+        `UPDATE devices
+         SET status='online',
+             response_ms=?,
+             last_seen=?,
+             updated_at=?,
+             consecutive_failures=0,
+             network_id=CASE WHEN network_id='' THEN ? ELSE network_id END,
+             zone=CASE WHEN zone='' OR zone='General' THEN ? ELSE zone END,
+             mac_address=CASE WHEN ? != '' THEN ? ELSE mac_address END,
+             hostname=CASE WHEN ? != '' THEN ? ELSE hostname END
+         WHERE device_id=?`,
+        [r.ms, now, now, networkId, zone, mac, mac, hostname, hostname, existing.device_id]
+      );
+      if (isGateway) routerDeviceId = existing.device_id;
+    }
+  }
+
+  if (networkId && routerDeviceId) {
+    await run(
+      `UPDATE devices SET parent_device_id = ?
+       WHERE network_id = ? AND device_id != ? AND (parent_device_id IS NULL OR parent_device_id = '')`,
+      [routerDeviceId, networkId, routerDeviceId]
+    );
+  }
+
+  const summary = { scanId, networkId, subnet, total: results.length, online: aliveResults.length };
+  broadcast('scan_complete', summary);
+  return summary;
+}
+
+function isInMaintenance(device) {
+  if (!device.maintenance_until) return false;
+  const until = new Date(device.maintenance_until).getTime();
+  return !Number.isNaN(until) && until > Date.now();
+}
+
+async function countDownstreamDevices(rootId) {
+  const allDevs = await all('SELECT device_id, parent_device_id FROM devices');
+  const childrenMap = new Map();
+  for (const d of allDevs) {
+    if (d.parent_device_id) {
+      if (!childrenMap.has(d.parent_device_id)) childrenMap.set(d.parent_device_id, []);
+      childrenMap.get(d.parent_device_id).push(d.device_id);
+    }
+  }
+  let count = 0;
+  const queue = [...(childrenMap.get(rootId) || [])];
+  const visited = new Set([rootId]);
+  while (queue.length) {
+    const id = queue.shift();
+    if (visited.has(id)) continue;
+    visited.add(id);
+    count++;
+    for (const kid of (childrenMap.get(id) || [])) {
+      queue.push(kid);
+    }
+  }
+  return count;
+}
+
+async function resolveAlertRecipients(device, alertType) {
+  const emailSet = new Set();
+
+  if (device.alert_email && device.alert_email.trim()) {
+    device.alert_email
+      .split(',')
+      .map(e => e.trim())
+      .filter(Boolean)
+      .forEach(e => emailSet.add(e));
+  }
+
+  const globalRecipients = await all('SELECT email, alert_types, zone_filter FROM email_recipients WHERE is_active = 1');
+  const devZone = (device.zone || 'General').toLowerCase();
+  for (const r of globalRecipients) {
+    const types = (r.alert_types || 'all').split(',').map(t => t.trim().toLowerCase());
+    const zFilter = (r.zone_filter || 'all').split(',').map(z => z.trim().toLowerCase());
+    const typeMatch = types.includes('all') || types.includes(alertType.toLowerCase());
+    const zoneMatch = zFilter.includes('all') || zFilter.includes(devZone);
+    if (typeMatch && zoneMatch && r.email && r.email.trim()) {
+      emailSet.add(r.email.trim());
+    }
+  }
+
+  return Array.from(emailSet);
+}
+
+async function dispatchDeviceEmail(device, alertType, { title, severityLabel, color, reason, ms, recipientsOverride = null }) {
+  try {
+    const recipients = recipientsOverride || await resolveAlertRecipients(device, alertType);
+    if (recipients.length === 0) {
+      return { sent: false, to: '', error: 'No recipient email assigned to this device or zone.' };
+    }
+    const html = `
+      <div style="font-family:Arial,sans-serif;max-width:620px;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
+        <div style="background:${color};color:#fff;padding:16px 20px;">
+          <div style="font-size:12px;letter-spacing:1px;font-weight:bold;">${severityLabel} • ${(device.zone || 'General').toUpperCase()}</div>
+          <h2 style="margin:4px 0 0;font-size:18px;">${title}</h2>
+        </div>
+        <div style="padding:20px;color:#1e293b;background:#ffffff;">
+          <table style="width:100%;border-collapse:collapse;font-size:14px;">
+            <tr><td style="padding:6px 0;color:#64748b;width:165px;">Device Name</td><td style="padding:6px 0;font-weight:bold;">${device.name}</td></tr>
+            <tr><td style="padding:6px 0;color:#64748b;">IP Address</td><td style="padding:6px 0;font-family:monospace;">${device.ip_address}${device.check_port > 0 ? ':' + device.check_port : ''}</td></tr>
+            <tr><td style="padding:6px 0;color:#64748b;">Production Line / Zone</td><td style="padding:6px 0;font-weight:bold;">${device.zone || 'General'}</td></tr>
+            <tr><td style="padding:6px 0;color:#64748b;">Device Type &amp; Tier</td><td style="padding:6px 0;text-transform:capitalize;">${device.type || 'device'} (${device.criticality || 'normal'})</td></tr>
+            <tr><td style="padding:6px 0;color:#64748b;">Location</td><td style="padding:6px 0;">${device.location || '—'}</td></tr>
+            <tr><td style="padding:6px 0;color:#64748b;">Assigned Person</td><td style="padding:6px 0;">${device.owner_name || '—'}</td></tr>
+            <tr><td style="padding:6px 0;color:#64748b;">Issue Details</td><td style="padding:6px 0;color:${color};font-weight:bold;">${reason}</td></tr>
+            ${ms ? `<tr><td style="padding:6px 0;color:#64748b;">Latency</td><td style="padding:6px 0;">${ms} ms</td></tr>` : ''}
+            <tr><td style="padding:6px 0;color:#64748b;">Detected At</td><td style="padding:6px 0;">${new Date().toLocaleString()}</td></tr>
+          </table>
+        </div>
+      </div>
+    `;
+    return await sendAlertEmail(title, html, recipients.join(','));
+  } catch (e) {
+    return { sent: false, to: '', error: e.message };
+  }
+}
+
+async function handleDeviceTransition(device, { alive, ms, issueReason }, settingsCache = null) {
+  const settings = settingsCache || await getSettingsMap();
+  const now = new Date().toISOString();
+
+  if (isInMaintenance(device)) {
+    await run(
+      "UPDATE devices SET status='maintenance', response_ms=?, updated_at=? WHERE device_id=?",
+      [alive ? ms : 0, now, device.device_id]
+    );
+    const updated = await get('SELECT * FROM devices WHERE device_id = ?', [device.device_id]);
+    broadcast('device_update', { device: updated });
+    return { deviceId: device.device_id, status: 'maintenance', ms: alive ? ms : 0 };
+  }
+
+  const totalChecks = (device.uptime_checks || 0) + 1;
+  const totalSuccess = (device.uptime_success || 0) + (alive ? 1 : 0);
+  const prevStatus = device.status;
+
+  if (alive) {
+    await run(
+      `UPDATE devices SET
+        status='online', response_ms=?, last_seen=?, updated_at=?,
+        consecutive_failures=0, downtime_started_at='',
+        uptime_checks=?, uptime_success=?
+       WHERE device_id=?`,
+      [ms, now, now, totalChecks, totalSuccess, device.device_id]
+    );
+    await run(
+      'INSERT INTO device_metrics (device_id, status, response_ms, recorded_at) VALUES (?, ?, ?, ?)',
+      [device.device_id, 'online', ms, now]
+    );
+
+    const updatedDevice = await get('SELECT * FROM devices WHERE device_id = ?', [device.device_id]);
+    broadcast('device_update', { device: updatedDevice });
+
+    // Recover active down alert
+    if (prevStatus === 'offline') {
+      const activeDown = await all(
+        "SELECT alert_id FROM alerts WHERE device_id = ? AND alert_type = 'device_down' AND status = 'active'",
+        [device.device_id]
+      );
+      if (activeDown.length > 0) {
+        await run(
+          "UPDATE alerts SET status='resolved', resolved_at=?, resolved_by='system-auto' WHERE device_id=? AND alert_type='device_down' AND status='active'",
+          [now, device.device_id]
+        );
+        const msg = `[${device.zone || 'General'}] ${(device.type || 'device').toUpperCase()} "${device.name}" (${device.ip_address}) RECOVERED (${ms}ms)`;
+        let emailResult = { sent: false, to: '', error: '' };
+        if (settings.alert_on_recovery === 'true') {
+          emailResult = await dispatchDeviceEmail(device, 'device_recovered', {
+            title: `RECOVERED: [${device.zone || 'General'}] ${device.name} (${device.ip_address}) is ONLINE`,
+            severityLabel: 'RESOLVED',
+            color: '#16a34a',
+            reason: `Device recovered and responded in ${ms}ms`,
+            ms
+          });
+        }
+        broadcast('alert', {
+          alertId: activeDown[0].alert_id,
+          alertType: 'device_recovered',
+          severity: 'resolved',
+          message: msg,
+          device: updatedDevice,
+          emailSent: emailResult.sent,
+          emailTo: emailResult.to,
+          emailError: emailResult.error
+        });
+      }
+    }
+
+    // Slow latency alert check
+    const slowThreshold = parseInt(settings.slow_threshold_ms || '350', 10);
+    if (ms > slowThreshold && settings.alert_on_slow === 'true') {
+      const existingSlow = await get(
+        "SELECT alert_id FROM alerts WHERE device_id = ? AND alert_type = 'slow_response' AND status = 'active'",
+        [device.device_id]
+      );
+      if (!existingSlow) {
+        const alertId = 'ALT-' + Date.now() + '-' + Math.floor(Math.random() * 1000);
+        const message = `[${device.zone || 'General'}] HIGH LATENCY: "${device.name}" (${device.ip_address}) at ${ms}ms (limit ${slowThreshold}ms)`;
+        const emailResult = await dispatchDeviceEmail(device, 'slow_response', {
+          title: `LATENCY WARNING: [${device.zone || 'General'}] ${device.name} (${ms}ms)`,
+          severityLabel: 'WARNING',
+          color: '#d97706',
+          reason: `High response time: ${ms}ms (threshold ${slowThreshold}ms)`,
+          ms
+        });
+        await run(
+          `INSERT INTO alerts (
+            alert_id, device_id, network_id, alert_type, message, severity, status,
+            email_sent, email_to, email_error, created_at
+          ) VALUES (?, ?, ?, 'slow_response', ?, 'warning', 'active', ?, ?, ?, ?)`,
+          [alertId, device.device_id, device.network_id || '', message, emailResult.sent ? 1 : 0, emailResult.to, emailResult.error, now]
+        );
+        broadcast('alert', {
+          alertId, alertType: 'slow_response', severity: 'warning', message,
+          device: updatedDevice, emailSent: emailResult.sent, emailTo: emailResult.to, emailError: emailResult.error
+        });
+      }
+    } else if (ms <= slowThreshold) {
+      await run(
+        "UPDATE alerts SET status='resolved', resolved_at=?, resolved_by='system-auto' WHERE device_id=? AND alert_type='slow_response' AND status='active'",
+        [now, device.device_id]
+      );
+    }
+
+    return { deviceId: device.device_id, status: 'online', ms };
+  }
+
+  // Failed check -> flap protection via failure_threshold
+  const failures = (device.consecutive_failures || 0) + 1;
+  const threshold = Math.max(1, parseInt(device.failure_threshold || '2', 10));
+  const confirmedDown = failures >= threshold;
+  const newStatus = confirmedDown ? 'offline' : (prevStatus === 'unknown' ? 'offline' : prevStatus);
+  const downtimeStart = confirmedDown ? (device.downtime_started_at || now) : (device.downtime_started_at || '');
+
+  await run(
+    `UPDATE devices SET
+      status=?, response_ms=0, updated_at=?,
+      consecutive_failures=?, downtime_started_at=?,
+      uptime_checks=?, uptime_success=?
+     WHERE device_id=?`,
+    [newStatus, now, failures, downtimeStart, totalChecks, totalSuccess, device.device_id]
+  );
+
+  if (confirmedDown) {
+    await run(
+      'INSERT INTO device_metrics (device_id, status, response_ms, recorded_at) VALUES (?, ?, ?, ?)',
+      [device.device_id, 'offline', 0, now]
+    );
+  }
+
+  const updatedDevice = await get('SELECT * FROM devices WHERE device_id = ?', [device.device_id]);
+  broadcast('device_update', { device: updatedDevice });
+
+  if (confirmedDown && settings.alert_on_down === 'true') {
+    const existingDown = await get(
+      "SELECT alert_id FROM alerts WHERE device_id = ? AND alert_type = 'device_down' AND status = 'active'",
+      [device.device_id]
+    );
+    if (!existingDown) {
+      const impactedCount = await countDownstreamDevices(device.device_id);
+      const alertId = 'ALT-' + Date.now() + '-' + Math.floor(Math.random() * 1000);
+      const impactText = impactedCount > 0 ? ` — impacts ${impactedCount} downstream device(s)` : '';
+      const reason = (issueReason || 'not responding to ping') + impactText;
+      const message = `[${device.zone || 'General'}] ${(device.type || 'device').toUpperCase()} "${device.name}" (${device.ip_address}) is OFFLINE — ${reason}`;
+
+      const emailResult = await dispatchDeviceEmail(device, 'device_down', {
+        title: `CRITICAL ALERT: [${device.zone || 'General'}] ${device.name} (${device.ip_address}) is DOWN`,
+        severityLabel: device.criticality === 'critical' ? 'CRITICAL OUTAGE' : 'DEVICE DOWN',
+        color: '#dc2626',
+        reason,
+        ms: 0
+      });
+
+      await run(
+        `INSERT INTO alerts (
+          alert_id, device_id, network_id, alert_type, message, severity, status,
+          impacted_count, email_sent, email_to, email_error, created_at
+        ) VALUES (?, ?, ?, 'device_down', ?, 'critical', 'active', ?, ?, ?, ?, ?)`,
+        [
+          alertId, device.device_id, device.network_id || '', message, impactedCount,
+          emailResult.sent ? 1 : 0, emailResult.to, emailResult.error, now
+        ]
+      );
+
+      broadcast('alert', {
+        alertId, alertType: 'device_down', severity: 'critical', message, impactedCount,
+        device: updatedDevice, emailSent: emailResult.sent, emailTo: emailResult.to, emailError: emailResult.error
+      });
+    }
+  }
+
+  return { deviceId: device.device_id, status: newStatus, ms: 0 };
+}
+
+async function checkDevice(device, settingsCache = null) {
+  const settings = settingsCache || await getSettingsMap();
+  const timeout = parseInt(settings.ping_timeout || '2000', 10);
+  const pingResult = await pingIp(device.ip_address, timeout);
+  const checkPort = parseInt(device.check_port || 0, 10);
+
+  let alive = pingResult.alive;
+  let ms = pingResult.ms;
+  let issueReason = pingResult.alive ? '' : 'not responding to ping';
+
+  if (checkPort > 0) {
+    const portResult = await checkTcpPort(device.ip_address, checkPort, timeout);
+    if (portResult.open) {
+      alive = true;
+      ms = pingResult.alive ? pingResult.ms : portResult.ms;
+      issueReason = '';
+    } else {
+      alive = false;
+      ms = 0;
+      issueReason = pingResult.alive
+        ? `TCP port ${checkPort} unreachable`
+        : `Host offline & TCP port ${checkPort} unreachable`;
+    }
+  }
+
+  return handleDeviceTransition(device, { alive, ms, issueReason }, settings);
+}
+
+/**
+ * Parallel monitoring sweep across all 500+ devices + automatic escalation check
+ */
+async function runMonitoringSweep() {
+  const settings = await getSettingsMap();
+  const concurrency = Math.max(5, Math.min(100, parseInt(settings.check_concurrency || '40', 10)));
+  const devices = await all('SELECT * FROM devices WHERE is_monitored = 1');
+
+  await runWithConcurrency(devices, concurrency, async (d) => {
+    try {
+      await checkDevice(d, settings);
+    } catch (e) {
+      console.error(`Check error (${d.ip_address}):`, e.message);
+    }
+  });
+
+  if (settings.escalation_enabled === 'true') {
+    await checkEscalations(settings);
+  }
+  await pruneOldMetrics();
+  return { checked: devices.length };
+}
+
+async function checkEscalations(settingsCache = null) {
+  const settings = settingsCache || await getSettingsMap();
+  const activeAlerts = await all(`
+    SELECT a.*, d.name, d.ip_address, d.type, d.zone, d.criticality, d.location, d.owner_name,
+           d.alert_email, d.escalation_email, d.escalation_minutes, d.check_port
+    FROM alerts a
+    JOIN devices d ON d.device_id = a.device_id
+    WHERE a.status = 'active' AND a.acknowledged = 0 AND a.escalated = 0 AND a.severity = 'critical'
+  `);
+
+  const nowMs = Date.now();
+  for (const a of activeAlerts) {
+    const waitMins = Math.max(1, parseInt(a.escalation_minutes || '15', 10));
+    const createdMs = new Date(a.created_at).getTime();
+    if (nowMs - createdMs >= waitMins * 60 * 1000) {
+      const escTargets = (a.escalation_email || settings.default_escalation_email || '')
+        .split(',').map(x => x.trim()).filter(Boolean);
+      const now = new Date().toISOString();
+      let emailRes = { sent: false, to: '', error: 'No escalation email configured' };
+      if (escTargets.length > 0) {
+        emailRes = await dispatchDeviceEmail(a, 'escalation', {
+          title: `ESCALATION (Unacknowledged > ${waitMins}m): [${a.zone || 'General'}] ${a.name} is DOWN`,
+          severityLabel: 'ESCALATED INCIDENT',
+          color: '#991b1b',
+          reason: `${a.message} — Unacknowledged for ${waitMins}+ minutes`,
+          ms: 0,
+          recipientsOverride: escTargets
+        });
+      }
+      await run('UPDATE alerts SET escalated = 1, escalated_at = ? WHERE alert_id = ?', [now, a.alert_id]);
+      broadcast('alert', {
+        alertId: a.alert_id,
+        alertType: 'escalation',
+        severity: 'critical',
+        message: `ESCALATED: ${a.message} (unacknowledged for ${waitMins}m)`,
+        device: a,
+        emailSent: emailRes.sent,
+        emailTo: emailRes.to,
+        emailError: emailRes.error
+      });
+    }
+  }
+}
+
+async function pruneOldMetrics() {
+  try {
+    await run(`
+      DELETE FROM device_metrics
+      WHERE metric_id NOT IN (
+        SELECT metric_id FROM device_metrics ORDER BY recorded_at DESC LIMIT 30000
+      )
+    `);
+  } catch {}
+}
+
+/**
+ * Live Diagnostics: 5-packet ping loss + jitter, multi-port scan, traceroute, Wake-on-LAN
+ */
+async function pingDiagnostics(ip, count = 5, timeoutMs = 1500) {
+  const samples = [];
+  for (let i = 0; i < count; i++) {
+    samples.push(await pingIp(ip, timeoutMs));
+  }
+  const ok = samples.filter(s => s.alive).map(s => s.ms);
+  const lossPercent = Math.round(((count - ok.length) / count) * 100);
+  const minMs = ok.length ? Math.min(...ok) : 0;
+  const maxMs = ok.length ? Math.max(...ok) : 0;
+  const avgMs = ok.length ? Math.round(ok.reduce((a, b) => a + b, 0) / ok.length) : 0;
+  const jitterMs = ok.length > 1 ? maxMs - minMs : 0;
+  return { sent: count, received: ok.length, lossPercent, minMs, avgMs, maxMs, jitterMs, samples };
+}
+
+async function scanCommonPorts(ip, customPort = 0, timeoutMs = 1000) {
+  const defaultPorts = [
+    { port: 22, service: 'SSH' },
+    { port: 80, service: 'HTTP' },
+    { port: 443, service: 'HTTPS' },
+    { port: 445, service: 'SMB / Windows Share' },
+    { port: 502, service: 'Modbus TCP (PLC)' },
+    { port: 1433, service: 'MSSQL' },
+    { port: 3306, service: 'MySQL' },
+    { port: 3389, service: 'RDP' },
+    { port: 4840, service: 'OPC-UA (Industrial)' },
+    { port: 5432, service: 'PostgreSQL' },
+    { port: 8080, service: 'HTTP Alt / MES' },
+    { port: 9100, service: 'Label / Network Printer' }
+  ];
+  if (customPort > 0 && !defaultPorts.some(p => p.port === customPort)) {
+    defaultPorts.unshift({ port: customPort, service: 'Monitored Port' });
+  }
+  return Promise.all(defaultPorts.map(async (p) => {
+    const r = await checkTcpPort(ip, p.port, timeoutMs);
+    return { port: p.port, service: p.service, open: r.open, ms: r.ms };
+  }));
+}
+
+function sendWakeOnLan(macAddress) {
+  return new Promise((resolve, reject) => {
+    const clean = String(macAddress || '').replace(/[^0-9a-fA-F]/g, '');
+    if (clean.length !== 12) {
+      return reject(new Error('Valid MAC address (e.g. AA:BB:CC:DD:EE:FF) is required for Wake-on-LAN.'));
+    }
+    const macBytes = Buffer.from(clean, 'hex');
+    const packet = Buffer.alloc(6 + 16 * 6, 0xFF);
+    for (let i = 0; i < 16; i++) {
+      macBytes.copy(packet, 6 + i * 6);
+    }
+    const client = dgram.createSocket('udp4');
+    client.once('error', (err) => {
+      client.close();
+      reject(err);
+    });
+    client.bind(() => {
+      client.setBroadcast(true);
+      client.send(packet, 0, packet.length, 9, '255.255.255.255', (err) => {
+        client.close();
+        if (err) reject(err);
+        else resolve({ sent: true, mac: macAddress });
+      });
+    });
+  });
+}
+
+function runTraceroute(ip) {
+  return new Promise((resolve) => {
+    const cmd = isWindows()
+      ? `tracert -d -h 10 -w 800 ${ip}`
+      : `traceroute -n -m 10 -w 1 ${ip}`;
+    exec(cmd, { timeout: 15000 }, (err, stdout, stderr) => {
+      resolve({
+        output: (stdout || stderr || (err ? err.message : '')).toString().trim()
+      });
+    });
+  });
+}
+
+async function getSettingsMap() {
+  const rows = await all('SELECT key, value FROM settings');
+  const map = {};
+  rows.forEach(r => { map[r.key] = r.value; });
+  return map;
+}
+
+module.exports = {
+  detectLocalNetworks,
+  pingIp,
+  checkTcpPort,
+  scanSubnet,
+  saveScanResults,
+  checkDevice,
+  runMonitoringSweep,
+  checkEscalations,
+  cidrToIps,
+  getSettingsMap,
+  pingDiagnostics,
+  scanCommonPorts,
+  sendWakeOnLan,
+  runTraceroute
+};

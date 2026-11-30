@@ -1,0 +1,728 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Company Enterprise Network Monitor</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Login Overlay -->
+  <div id="login-screen" class="login-screen">
+    <div class="login-card">
+      <div class="login-brand">
+        <div class="brand-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="2" y="3" width="20" height="6" rx="2"/>
+            <rect x="2" y="15" width="20" height="6" rx="2"/>
+            <path d="M12 9v6M6 6h.01M6 18h.01"/>
+          </svg>
+        </div>
+        <div>
+          <h1>Enterprise Network Control</h1>
+          <p>Enterprise NOC • Production Lines • Live Alerts &amp; Escalation</p>
+        </div>
+      </div>
+      <form id="login-form">
+        <div class="form-group">
+          <label for="login-email">Email</label>
+          <input type="text" id="login-email" value="admin@local" required autocomplete="username" />
+        </div>
+        <div class="form-group">
+          <label for="login-password">Password</label>
+          <input type="password" id="login-password" value="admin123" required autocomplete="current-password" />
+        </div>
+        <div id="login-error" class="error-banner hidden"></div>
+        <button type="submit" class="btn btn-primary btn-full">Sign In</button>
+      </form>
+      <div class="login-hint">Default Super Admin: <code>admin@local</code> / <code>admin123</code></div>
+    </div>
+  </div>
+
+  <!-- Main App Shell -->
+  <div id="app-shell" class="app-shell hidden">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <div class="brand-icon small">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="5" r="3"/>
+            <circle cx="5" cy="19" r="3"/>
+            <circle cx="19" cy="19" r="3"/>
+            <path d="M10.5 7.5L6.5 16.5M13.5 7.5l4 9"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div id="company-title" class="company-title">Enterprise NOC</div>
+          <div id="user-role-label" class="brand-sub">Super Admin</div>
+        </div>
+      </div>
+
+      <nav class="nav-menu">
+        <button class="nav-item active" data-view="zones">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+          <span>Production &amp; Zones</span>
+        </button>
+        <button class="nav-item" data-view="map">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M10.8 7.2L6.2 15.8M13.2 7.2l4.6 8.6"/></svg>
+          <span>Network Map</span>
+        </button>
+        <button class="nav-item" data-view="networks">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="6" rx="1.5"/><rect x="2" y="14" width="20" height="6" rx="1.5"/><path d="M6 7h.01M6 17h.01"/></svg>
+          <span>Networks &amp; VLANs</span>
+        </button>
+        <button class="nav-item" data-view="devices">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+          <span>Device Fleet</span>
+        </button>
+        <button class="nav-item" data-view="alerts">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          <span>Incidents &amp; Emails</span>
+          <span id="nav-alert-badge" class="badge hidden">0</span>
+        </button>
+        <button class="nav-item" data-view="settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>Control &amp; Admin</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="live-indicator">
+          <span id="sse-dot" class="status-dot offline"></span>
+          <span id="sse-label">Connecting...</span>
+        </div>
+        <button id="logout-btn" class="btn btn-ghost btn-sm">Sign Out</button>
+      </div>
+    </aside>
+
+    <!-- Main Content -->
+    <main class="main-content">
+      <!-- Top Summary Header -->
+      <header class="topbar">
+        <div class="stat-strip">
+          <div class="stat-pill"><span class="stat-label">Networks</span><strong id="stat-networks">0</strong></div>
+          <div class="stat-pill"><span class="stat-label">Fleet</span><strong id="stat-total">0</strong></div>
+          <div class="stat-pill online"><span class="stat-label">Online</span><strong id="stat-online">0</strong></div>
+          <div class="stat-pill offline"><span class="stat-label">Offline</span><strong id="stat-offline">0</strong></div>
+          <div class="stat-pill warning"><span class="stat-label">Critical Down</span><strong id="stat-critical">0</strong></div>
+          <div class="stat-pill"><span class="stat-label">Fleet SLA</span><strong id="stat-sla">100%</strong></div>
+          <div class="stat-pill warning"><span class="stat-label">Alerts</span><strong id="stat-alerts">0</strong></div>
+        </div>
+        <div class="topbar-actions">
+          <button id="toggle-wallboard" class="btn btn-ghost btn-sm">Wallboard</button>
+          <button id="toggle-desktop-notify" class="btn btn-ghost btn-sm">Enable Pop-ups</button>
+          <button id="toggle-sound" class="btn btn-ghost btn-sm active">Sound: ON</button>
+          <button id="quick-check-all" class="btn btn-secondary btn-sm">Sweep Fleet Now</button>
+          <button id="quick-add-network" class="btn btn-primary btn-sm">+ Add Network</button>
+        </div>
+      </header>
+
+      <!-- Live Scan Progress Banner -->
+      <div id="scan-banner" class="scan-banner hidden">
+        <span id="scan-banner-text">Scanning network...</span>
+        <div class="scan-bar-wrap"><div id="scan-bar-fill" class="scan-bar-fill" style="width: 0%"></div></div>
+      </div>
+
+      <!-- VIEW 1: PRODUCTION LINES & ZONES OVERVIEW -->
+      <section id="view-zones" class="view-section active">
+        <div class="section-header">
+          <div>
+            <h2>Production Lines &amp; Network Zones</h2>
+            <p>Real-time health, SLA uptime, and critical incidents segmented by factory production lines, server rooms, and office floors.</p>
+          </div>
+          <div class="header-actions">
+            <button id="zones-import-btn" class="btn btn-secondary">Bulk CSV Import</button>
+            <button id="zones-export-btn" class="btn btn-ghost">Export SLA Report CSV</button>
+          </div>
+        </div>
+
+        <div id="zones-grid" class="zones-grid"></div>
+
+        <div class="card">
+          <div class="card-head-row">
+            <h3>Active Critical &amp; Production Incidents</h3>
+            <button id="zones-view-all-alerts" class="btn btn-ghost btn-sm">View All Incidents</button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Severity</th>
+                  <th>Zone / Line</th>
+                  <th>Device / IP</th>
+                  <th>Issue &amp; Impact</th>
+                  <th>Email / Escalation</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="zones-incidents-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 2: SCALABLE INTERACTIVE NETWORK MAP -->
+      <section id="view-map" class="view-section">
+        <div class="map-toolbar">
+          <div class="map-toolbar-left">
+            <input type="text" id="map-search-focus" class="text-input" placeholder="Find IP / name / owner (Enter)..." />
+            <select id="map-network-filter" class="select-input"><option value="">All Networks</option></select>
+            <select id="map-zone-filter" class="select-input"><option value="">All Zones / Lines</option></select>
+            <select id="map-crit-filter" class="select-input" style="min-width:130px;">
+              <option value="">All Tiers</option>
+              <option value="critical">Critical / Prod Only</option>
+              <option value="issues">Issues Only</option>
+            </select>
+            <button id="map-add-device-btn" class="btn btn-secondary btn-sm">+ Add Device</button>
+          </div>
+          <div class="map-toolbar-right">
+            <button id="map-collapse-all" class="btn btn-ghost btn-sm">Collapse Leaves</button>
+            <button id="map-expand-all" class="btn btn-ghost btn-sm">Expand All</button>
+            <button id="map-auto-layout" class="btn btn-ghost btn-sm">Auto-Arrange</button>
+            <button id="map-zoom-out" class="btn btn-ghost btn-sm">-</button>
+            <span id="map-zoom-label" class="zoom-label">100%</span>
+            <button id="map-zoom-in" class="btn btn-ghost btn-sm">+</button>
+            <button id="map-reset-view" class="btn btn-ghost btn-sm">Reset</button>
+          </div>
+        </div>
+
+        <div class="map-workspace">
+          <div id="map-canvas-container" class="map-canvas-container">
+            <svg id="network-map-svg" class="network-map-svg" width="100%" height="100%">
+              <defs>
+                <pattern id="grid-pattern" width="32" height="32" patternUnits="userSpaceOnUse">
+                  <path d="M 32 0 L 0 0 0 32" fill="none" stroke="rgba(148,163,184,0.08)" stroke-width="1"/>
+                </pattern>
+                <filter id="glow-red" x="-40%" y="-40%" width="180%" height="180%">
+                  <feDropShadow dx="0" dy="0" stdDeviation="5" flood-color="#ef4444" flood-opacity="0.75"/>
+                </filter>
+                <filter id="glow-green" x="-40%" y="-40%" width="180%" height="180%">
+                  <feDropShadow dx="0" dy="0" stdDeviation="4" flood-color="#22c55e" flood-opacity="0.35"/>
+                </filter>
+              </defs>
+              <rect width="100%" height="100%" fill="url(#grid-pattern)"/>
+              <g id="map-viewport" transform="translate(0,0) scale(1)">
+                <g id="map-links-layer"></g>
+                <g id="map-nodes-layer"></g>
+              </g>
+            </svg>
+
+            <div id="map-empty-state" class="map-empty-state hidden">
+              <h3>No Devices Matching This Filter</h3>
+              <p>Add your company LAN subnet, run a discovery scan, or import your device inventory CSV to draw the live topology map.</p>
+              <div class="empty-actions">
+                <button id="empty-add-network-btn" class="btn btn-primary">+ Add Company Network</button>
+                <button id="empty-import-csv-btn" class="btn btn-secondary">Import CSV</button>
+              </div>
+            </div>
+
+            <div class="map-legend">
+              <span><i class="dot online"></i> Online</span>
+              <span><i class="dot warning"></i> Slow</span>
+              <span><i class="dot offline"></i> Offline</span>
+              <span><i class="dot maint"></i> Maintenance</span>
+              <span>Click [-]/[+] on routers/switches to collapse branches</span>
+            </div>
+          </div>
+
+          <!-- 3-Tab Device Control & Inspector Drawer -->
+          <aside id="device-inspector" class="inspector-drawer hidden">
+            <div class="inspector-header">
+              <div>
+                <h3 id="insp-name">Device Name</h3>
+                <span id="insp-ip" class="mono muted">0.0.0.0</span>
+              </div>
+              <button id="insp-close" class="btn btn-ghost btn-sm">✕</button>
+            </div>
+
+            <div class="insp-tabs">
+              <button class="insp-tab active" data-tab="config">Routing &amp; Mail</button>
+              <button class="insp-tab" data-tab="diag">Diagnostics &amp; Control</button>
+              <button class="insp-tab" data-tab="maint">Maintenance</button>
+            </div>
+
+            <div class="inspector-body">
+              <div class="insp-status-row">
+                <span id="insp-status-badge" class="status-pill">online</span>
+                <span id="insp-sla-badge" class="muted small">SLA: 100%</span>
+              </div>
+              <div class="insp-metrics">
+                <div><span>Latency</span><strong id="insp-ms">—</strong></div>
+                <div><span>Zone / Line</span><strong id="insp-zone">—</strong></div>
+                <div><span>MAC</span><strong id="insp-mac" class="mono">—</strong></div>
+                <div><span>Packet Loss</span><strong id="insp-loss">0%</strong></div>
+              </div>
+
+              <!-- Tab 1: Config & Alert Routing -->
+              <form id="insp-form" class="insp-panel active" data-panel="config">
+                <input type="hidden" id="insp-id" />
+                <div class="form-group">
+                  <label>Device Name</label>
+                  <input type="text" id="insp-edit-name" required />
+                </div>
+                <div class="form-row">
+                  <div class="form-group">
+                    <label>Type</label>
+                    <select id="insp-edit-type">
+                      <option value="router">Router / Gateway</option>
+                      <option value="switch">Core / Line Switch</option>
+                      <option value="firewall">Firewall</option>
+                      <option value="server">Server / ERP / MES</option>
+                      <option value="plc">PLC / Machine Controller</option>
+                      <option value="access_point">Access Point</option>
+                      <option value="printer">Barcode / Label Printer</option>
+                      <option value="workstation">Employee PC / HMI</option>
+                      <option value="device">Other Device</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label>Criticality Tier</label>
+                    <select id="insp-edit-crit">
+                      <option value="critical">Critical (Production / Core)</option>
+                      <option value="high">High</option>
+                      <option value="normal">Normal</option>
+                      <option value="low">Low</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="form-row">
+                  <div class="form-group">
+                    <label>Production Line / Zone</label>
+                    <input type="text" id="insp-edit-zone" placeholder="e.g. Production Line 1" />
+                  </div>
+                  <div class="form-group">
+                    <label>TCP Port (0 = Ping)</label>
+                    <input type="number" id="insp-edit-port" min="0" max="65535" />
+                  </div>
+                </div>
+                <div class="form-group">
+                  <label>Upstream Router / Switch</label>
+                  <select id="insp-edit-parent"><option value="">None (Root Node)</option></select>
+                </div>
+                <div class="form-row">
+                  <div class="form-group">
+                    <label>MAC Address (for WoL)</label>
+                    <input type="text" id="insp-edit-mac" placeholder="AA:BB:CC:DD:EE:FF" />
+                  </div>
+                  <div class="form-group">
+                    <label>Flap Threshold (fails)</label>
+                    <input type="number" id="insp-edit-threshold" min="1" max="10" value="2" />
+                  </div>
+                </div>
+                <div class="form-group">
+                  <label>Location</label>
+                  <input type="text" id="insp-edit-location" />
+                </div>
+                <div class="highlight-box">
+                  <div class="highlight-title">Alert Routing &amp; Escalation</div>
+                  <div class="form-group">
+                    <label>Primary Person Name</label>
+                    <input type="text" id="insp-edit-owner" placeholder="e.g. Line-1 Engineer" />
+                  </div>
+                  <div class="form-group">
+                    <label>Primary Alert Email(s)</label>
+                    <input type="text" id="insp-edit-email" placeholder="engineer@company.com" />
+                  </div>
+                  <div class="form-row">
+                    <div class="form-group">
+                      <label>Escalation Email(s)</label>
+                      <input type="text" id="insp-edit-esc-email" placeholder="manager@company.com" />
+                    </div>
+                    <div class="form-group">
+                      <label>Escalate After (mins)</label>
+                      <input type="number" id="insp-edit-esc-mins" min="1" max="240" value="15" />
+                    </div>
+                  </div>
+                </div>
+                <div class="form-check">
+                  <input type="checkbox" id="insp-edit-monitored" />
+                  <label for="insp-edit-monitored">Actively monitor this device</label>
+                </div>
+                <div class="insp-actions">
+                  <button type="submit" class="btn btn-primary btn-sm">Save Changes</button>
+                  <button type="button" id="insp-ping-btn" class="btn btn-secondary btn-sm">Check Now</button>
+                  <button type="button" id="insp-delete-btn" class="btn btn-danger btn-sm">Delete</button>
+                </div>
+              </form>
+
+              <!-- Tab 2: Live Diagnostics & Control -->
+              <div class="insp-panel" data-panel="diag">
+                <div class="card-mini">
+                  <div class="small muted" style="margin-bottom:6px;">Latency History (Last 40 Checks)</div>
+                  <svg id="insp-sparkline" width="100%" height="64" viewBox="0 0 280 64"></svg>
+                </div>
+                <div class="insp-actions" style="margin-bottom:10px;">
+                  <button type="button" id="diag-run-btn" class="btn btn-primary btn-sm">Run 5-Ping &amp; Port Probe</button>
+                  <button type="button" id="diag-trace-btn" class="btn btn-secondary btn-sm">Traceroute</button>
+                  <button type="button" id="diag-wol-btn" class="btn btn-secondary btn-sm">Wake-on-LAN</button>
+                </div>
+                <div id="diag-results" class="diag-results muted small">Run diagnostics to inspect packet loss, jitter, open PLC/ERP ports (502, 4840, 3389, 80, 443), or send a Wake-on-LAN power packet.</div>
+              </div>
+
+              <!-- Tab 3: Maintenance Window -->
+              <div class="insp-panel" data-panel="maint">
+                <p class="muted small">Mute alerts during planned factory line servicing or router upgrades while keeping the device visible on the map.</p>
+                <div id="maint-status-box" class="card-mini muted small">Not in maintenance mode.</div>
+                <div class="form-group">
+                  <label>Reason</label>
+                  <input type="text" id="maint-reason" value="Scheduled production line maintenance" />
+                </div>
+                <div class="insp-actions">
+                  <button type="button" class="btn btn-secondary btn-sm" onclick="setMaintenance(30)">30 Min</button>
+                  <button type="button" class="btn btn-secondary btn-sm" onclick="setMaintenance(60)">1 Hour</button>
+                  <button type="button" class="btn btn-secondary btn-sm" onclick="setMaintenance(240)">4 Hours</button>
+                  <button type="button" class="btn btn-primary btn-sm" onclick="setMaintenance(0)">Resume Normal</button>
+                </div>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- VIEW 3: NETWORKS & VLANS -->
+      <section id="view-networks" class="view-section">
+        <div class="section-header">
+          <div>
+            <h2>Company Networks &amp; VLAN Subnets</h2>
+            <p>Add office VLANs, production line subnets (up to /20 = 4,094 hosts), or auto-detect this server's LAN.</p>
+          </div>
+          <div class="header-actions">
+            <button id="detect-network-btn" class="btn btn-secondary">Detect Server Network</button>
+            <button id="open-add-network-btn" class="btn btn-primary">+ Add Network</button>
+          </div>
+        </div>
+
+        <div id="detected-networks-box" class="card hidden">
+          <h3>Detected Interfaces on This Server</h3>
+          <div id="detected-networks-list" class="detected-list"></div>
+        </div>
+
+        <div id="networks-grid" class="networks-grid"></div>
+
+        <div class="card">
+          <h3>Recent Discovery Scans</h3>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Subnet</th><th>Hosts Checked</th><th>Online Found</th><th>Scanned At</th></tr></thead>
+              <tbody id="scan-logs-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 4: DEVICE FLEET -->
+      <section id="view-devices" class="view-section">
+        <div class="section-header">
+          <div>
+            <h2>Company Device Fleet</h2>
+            <p>Search, bulk-import CSV, assign primary &amp; escalation contacts, and export SLA reports.</p>
+          </div>
+          <div class="header-actions">
+            <input type="text" id="device-search" class="text-input" placeholder="Search name, IP, zone, owner..." />
+            <select id="device-zone-filter" class="select-input"><option value="">All Zones</option></select>
+            <select id="device-status-filter" class="select-input">
+              <option value="">All Statuses</option>
+              <option value="online">Online</option>
+              <option value="offline">Offline</option>
+              <option value="maintenance">Maintenance</option>
+            </select>
+            <button id="devices-import-btn" class="btn btn-secondary">Import CSV</button>
+            <button id="devices-export-btn" class="btn btn-ghost">Export CSV</button>
+            <button id="devices-add-btn" class="btn btn-primary">+ Add Device</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Status</th>
+                  <th>Device / Zone</th>
+                  <th>IP / Port</th>
+                  <th>Tier / Type</th>
+                  <th>Latency / SLA</th>
+                  <th>Primary &amp; Escalation Mail</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="devices-tbody"></tbody>
+            </table>
+          </div>
+          <div class="pagination-bar">
+            <span id="devices-page-info" class="muted small">Showing 0 devices</span>
+            <div class="header-actions">
+              <button id="devices-prev-page" class="btn btn-ghost btn-sm">Previous</button>
+              <button id="devices-next-page" class="btn btn-ghost btn-sm">Next</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 5: INCIDENTS & EMAIL DISPATCH -->
+      <section id="view-alerts" class="view-section">
+        <div class="section-header">
+          <div>
+            <h2>Incidents, Escalations &amp; Email Dispatch</h2>
+            <p>Track production stoppages, router outages, blast-radius impact, acknowledgments, and email delivery logs.</p>
+          </div>
+          <div class="header-actions">
+            <select id="alert-status-filter" class="select-input">
+              <option value="active">Active Incidents</option>
+              <option value="resolved">Resolved</option>
+              <option value="all">All History</option>
+            </select>
+            <button id="resolve-all-alerts-btn" class="btn btn-secondary">Resolve All Active</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Severity</th>
+                  <th>Zone / Device</th>
+                  <th>Incident &amp; Blast Radius</th>
+                  <th>Email / Escalation</th>
+                  <th>Detected At</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="alerts-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 6: CONTROL, SMTP, RBAC & AUDIT LOGS -->
+      <section id="view-settings" class="view-section">
+        <div class="section-header">
+          <div>
+            <h2>Enterprise Control, SMTP, Team RBAC &amp; Audit</h2>
+            <p>Configure mail server, parallel sweep concurrency, escalation defaults, operators, and audit history.</p>
+          </div>
+        </div>
+
+        <div class="settings-grid">
+          <div class="card">
+            <h3>SMTP Mail Server Configuration</h3>
+            <form id="smtp-form">
+              <div class="form-row">
+                <div class="form-group"><label>SMTP Host</label><input type="text" id="set-smtp-host" placeholder="smtp.office365.com or mail.company.com" /></div>
+                <div class="form-group"><label>SMTP Port</label><input type="number" id="set-smtp-port" placeholder="587" /></div>
+              </div>
+              <div class="form-row">
+                <div class="form-group"><label>SMTP Username</label><input type="text" id="set-smtp-user" /></div>
+                <div class="form-group"><label>SMTP Password</label><input type="password" id="set-smtp-pass" placeholder="Leave blank to keep existing" /></div>
+              </div>
+              <div class="form-group"><label>From Email Address</label><input type="text" id="set-smtp-from" /></div>
+              <button type="submit" class="btn btn-primary">Save SMTP Settings</button>
+            </form>
+            <hr class="divider" />
+            <div class="test-email-row">
+              <input type="email" id="test-email-to" class="text-input" placeholder="Enter email to test delivery..." />
+              <button id="send-test-email-btn" class="btn btn-secondary">Send Test Email</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Fleet Monitoring &amp; Escalation Engine</h3>
+            <form id="monitor-settings-form">
+              <div class="form-group"><label>Company / Plant Name</label><input type="text" id="set-company-name" /></div>
+              <div class="form-row">
+                <div class="form-group"><label>Sweep Interval (seconds)</label><input type="number" id="set-interval" min="5" max="3600" /></div>
+                <div class="form-group"><label>Parallel Check Workers</label><input type="number" id="set-concurrency" min="5" max="100" /></div>
+              </div>
+              <div class="form-row">
+                <div class="form-group"><label>Ping Timeout (ms)</label><input type="number" id="set-timeout" min="500" max="10000" /></div>
+                <div class="form-group"><label>Slow Threshold (ms)</label><input type="number" id="set-slow-ms" min="50" max="10000" /></div>
+              </div>
+              <div class="form-group"><label>Default Escalation Email (IT Head / Plant Manager)</label><input type="text" id="set-default-esc-email" placeholder="it-head@company.com" /></div>
+              <div class="form-check"><input type="checkbox" id="set-alert-down" /><label for="set-alert-down">Alert when device/router goes offline</label></div>
+              <div class="form-check"><input type="checkbox" id="set-alert-slow" /><label for="set-alert-slow">Alert when latency exceeds threshold</label></div>
+              <div class="form-check"><input type="checkbox" id="set-alert-recovery" /><label for="set-alert-recovery">Send recovery email when device comes back online</label></div>
+              <div class="form-check"><input type="checkbox" id="set-esc-enabled" /><label for="set-esc-enabled">Auto-escalate unacknowledged critical incidents</label></div>
+              <button type="submit" class="btn btn-primary" style="margin-top:8px;">Save Engine Settings</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <h3>Zone-Aware Global Recipients</h3>
+            <form id="add-recipient-form" class="inline-form">
+              <input type="text" id="rec-name" placeholder="Name" />
+              <input type="email" id="rec-email" placeholder="email@company.com" required />
+              <input type="text" id="rec-zone" placeholder="Zone (or all)" value="all" />
+              <select id="rec-types">
+                <option value="all">All Alerts</option>
+                <option value="device_down">Down Only</option>
+                <option value="slow_response">Slow Only</option>
+              </select>
+              <button type="submit" class="btn btn-primary btn-sm">Add</button>
+            </form>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Name</th><th>Email</th><th>Zone</th><th>Alerts</th><th>Action</th></tr></thead>
+                <tbody id="recipients-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Team Users &amp; Role-Based Access (RBAC)</h3>
+            <form id="add-user-form" class="inline-form">
+              <input type="text" id="usr-name" placeholder="Full Name" required />
+              <input type="email" id="usr-email" placeholder="user@company.com" required />
+              <select id="usr-role">
+                <option value="Operator">Operator</option>
+                <option value="Viewer">Viewer (Wallboard)</option>
+                <option value="Admin">Admin</option>
+              </select>
+              <input type="password" id="usr-pass" placeholder="Password (6+)" required minlength="6" />
+              <button type="submit" class="btn btn-primary btn-sm">Add User</button>
+            </form>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Action</th></tr></thead>
+                <tbody id="users-tbody"></tbody>
+              </table>
+            </div>
+            <hr class="divider" />
+            <form id="password-form" class="inline-form" style="grid-template-columns:1fr 1fr auto;">
+              <input type="password" id="pwd-current" placeholder="Current password" required />
+              <input type="password" id="pwd-new" placeholder="New password (6+)" required minlength="6" />
+              <button type="submit" class="btn btn-secondary btn-sm">Change My Password</button>
+            </form>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:16px;">
+          <h3>Control Audit Log</h3>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Time</th><th>User</th><th>Action</th><th>Target</th><th>Details</th></tr></thead>
+              <tbody id="audit-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Modal: Add Network -->
+  <div id="network-modal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-dialog">
+      <div class="modal-header"><h3>Add Company Network / VLAN</h3><button class="btn btn-ghost btn-sm modal-close">✕</button></div>
+      <form id="network-form" class="modal-body">
+        <div class="form-row">
+          <div class="form-group"><label>Network Name</label><input type="text" id="net-name" placeholder="e.g. Production Line 1 LAN" required /></div>
+          <div class="form-group"><label>Zone / Production Line</label><input type="text" id="net-zone" value="Production Line 1" required /></div>
+        </div>
+        <div class="form-row">
+          <div class="form-group"><label>Subnet CIDR (up to /20)</label><input type="text" id="net-cidr" placeholder="192.168.10.0/24" required /></div>
+          <div class="form-group"><label>Gateway Router IP</label><input type="text" id="net-gateway" placeholder="192.168.10.1" /></div>
+        </div>
+        <div class="form-row">
+          <div class="form-group"><label>VLAN ID (optional)</label><input type="text" id="net-vlan" placeholder="VLAN 10" /></div>
+          <div class="form-group"><label>Description</label><input type="text" id="net-desc" placeholder="PLCs, HMIs, scanners" /></div>
+        </div>
+        <div class="form-check"><input type="checkbox" id="net-autoscan" checked /><label for="net-autoscan">Immediately scan this network to discover and map devices</label></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost modal-close">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Network</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Add Device -->
+  <div id="device-modal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-dialog">
+      <div class="modal-header"><h3>Add Device / Router / PLC / Server</h3><button class="btn btn-ghost btn-sm modal-close">✕</button></div>
+      <form id="device-form" class="modal-body">
+        <div class="form-row">
+          <div class="form-group"><label>Device Name</label><input type="text" id="dev-name" placeholder="e.g. Line-1 Core Switch" required /></div>
+          <div class="form-group"><label>IP Address</label><input type="text" id="dev-ip" placeholder="192.168.10.2" required /></div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label>Type</label>
+            <select id="dev-type">
+              <option value="router">Router / Gateway</option>
+              <option value="switch">Core / Line Switch</option>
+              <option value="firewall">Firewall</option>
+              <option value="server">Server / ERP / MES</option>
+              <option value="plc">PLC / Machine Controller</option>
+              <option value="access_point">Access Point</option>
+              <option value="printer">Barcode / Label Printer</option>
+              <option value="workstation">Employee PC / HMI</option>
+              <option value="device">Other Device</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Criticality Tier</label>
+            <select id="dev-crit">
+              <option value="critical">Critical (Production / Core)</option>
+              <option value="high">High</option>
+              <option value="normal" selected>Normal</option>
+              <option value="low">Low</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group"><label>Production Line / Zone</label><input type="text" id="dev-zone" value="General" /></div>
+          <div class="form-group"><label>Network</label><select id="dev-network"><option value="">Unassigned</option></select></div>
+        </div>
+        <div class="form-row">
+          <div class="form-group"><label>Upstream Router/Switch</label><select id="dev-parent"><option value="">None (Root Node)</option></select></div>
+          <div class="form-group"><label>TCP Port (0 = Ping Only)</label><input type="number" id="dev-port" value="0" min="0" max="65535" /></div>
+        </div>
+        <div class="highlight-box">
+          <div class="highlight-title">Specific Person &amp; Escalation Routing</div>
+          <div class="form-row">
+            <div class="form-group"><label>Primary Person Name</label><input type="text" id="dev-owner" placeholder="e.g. Rajesh (Shift Lead)" /></div>
+            <div class="form-group"><label>Primary Alert Email(s)</label><input type="text" id="dev-email" placeholder="rajesh@company.com" /></div>
+          </div>
+          <div class="form-group"><label>Escalation Email (if unacknowledged)</label><input type="text" id="dev-esc-email" placeholder="plant-manager@company.com" /></div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost modal-close">Cancel</button>
+          <button type="submit" class="btn btn-primary">Add &amp; Check Device</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Bulk CSV Import -->
+  <div id="csv-modal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-dialog" style="max-width:660px;">
+      <div class="modal-header"><h3>Bulk Import Devices &amp; Production Lines (CSV)</h3><button class="btn btn-ghost btn-sm modal-close">✕</button></div>
+      <form id="csv-form" class="modal-body">
+        <p class="muted small">Upload a <code>.csv</code> file or paste CSV rows below. Columns: <code>ip_address,name,type,zone,criticality,owner_name,alert_email,escalation_email,location,mac_address,check_port,parent_ip</code></p>
+        <div class="form-row">
+          <div class="form-group"><label>Choose CSV File</label><input type="file" id="csv-file-input" accept=".csv,text/csv" /></div>
+          <div class="form-group"><label>Assign Default Network</label><select id="csv-default-net"><option value="">Unassigned</option></select></div>
+        </div>
+        <div class="form-group">
+          <label>CSV Content</label>
+          <textarea id="csv-textarea" rows="8" placeholder="192.168.10.1,Line-1 Router,router,Production Line 1,critical,Amit,amit@company.com,head@company.com,Plant Floor A,,0,&#10;192.168.10.20,PLC-Assembly-01,plc,Production Line 1,critical,Ravi,ravi@company.com,head@company.com,Bay 3,,502,192.168.10.1"></textarea>
+        </div>
+        <div class="form-check"><input type="checkbox" id="csv-auto-check" checked /><label for="csv-auto-check">Run immediate parallel health sweep after import</label></div>
+        <div class="modal-footer">
+          <button type="button" id="csv-load-sample" class="btn btn-ghost">Load Sample Template</button>
+          <button type="button" class="btn btn-ghost modal-close">Cancel</button>
+          <button type="submit" class="btn btn-primary">Import Devices</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Real-time Pop-up Notification Stack -->
+  <div id="popup-stack" class="popup-stack"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
