@@ -105,7 +105,7 @@ function getLanUrls(port) {
 }
 
 init().then(() => {
-  app.listen(PORT, HOST, () => {
+  const server = app.listen(PORT, HOST, () => {
     const lanUrls = getLanUrls(PORT);
     console.log('================================================');
     console.log('  Company Enterprise Network Monitor (24x7)');
@@ -120,8 +120,13 @@ init().then(() => {
     console.log('Default login:  admin@local / admin123');
     console.log('LAN Auto-Sync:  Active (watches attached LANs)');
     console.log('================================================');
+    startMonitoring();
   });
-  startMonitoring();
+
+  server.on('error', (err) => {
+    console.error(`[Server Listen Error] ${err.code || ''}: ${err.message}`);
+    process.exit(1);
+  });
 }).catch(err => {
   console.error('Failed to start:', err);
   process.exit(1);

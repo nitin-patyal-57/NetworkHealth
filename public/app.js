@@ -126,6 +126,7 @@ async function enterApp() {
   await refreshAllData();
   connectSSE();
   updateNotifyButton();
+  setInterval(() => { refreshAllData(); }, 20000);
 }
 
 function connectSSE() {

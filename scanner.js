@@ -257,8 +257,34 @@ async function scanSubnet(subnet, timeoutMs = 1500, networkId = '') {
 async function saveScanResults(subnet, results, networkId = '', gatewayIp = '', defaultZone = 'General') {
   const scanId = 'SCAN-' + Date.now();
   const now = new Date().toISOString();
-  const aliveResults = results.filter(r => r.alive);
   const arpMap = await getArpTable();
+
+  // Also include hosts inside this subnet that resolved in ARP (discovers Windows PCs with ICMP firewall)
+  const scannedIpSet = new Set(results.map(r => r.ip));
+  const aliveMap = new Map(results.filter(r => r.alive).map(r => [r.ip, r]));
+
+  const arpOnlyIps = [];
+  for (const [ip, mac] of arpMap.entries()) {
+    if (!scannedIpSet.has(ip) || aliveMap.has(ip)) continue;
+    if (!mac || mac === 'FF:FF:FF:FF:FF:FF' || mac.startsWith('01:00:5E') || mac.startsWith('33:33:')) continue;
+    arpOnlyIps.push(ip);
+  }
+
+  const arpPortMap = new Map();
+  await runWithConcurrency(arpOnlyIps, 20, async (ip) => {
+    for (const port of [445, 135, 80, 443, 3389, 22]) {
+      const pRes = await checkTcpPort(ip, port, 600);
+      if (pRes.open) {
+        aliveMap.set(ip, { ip, alive: true, ms: pRes.ms });
+        arpPortMap.set(ip, port);
+        return;
+      }
+    }
+    // Still reachable at Layer-2 ARP on LAN
+    aliveMap.set(ip, { ip, alive: true, ms: 1 });
+  });
+
+  const aliveResults = Array.from(aliveMap.values());
 
   let zone = defaultZone;
   if (networkId) {
@@ -300,15 +326,16 @@ async function saveScanResults(subnet, results, networkId = '', gatewayIp = '', 
         ? `Gateway Router (${r.ip})`
         : (hostname ? hostname.split('.')[0] : `Device-${r.ip.split('.').slice(-2).join('-')}`);
 
+      const discoveredPort = arpPortMap.get(r.ip) || 0;
       await run(
         `INSERT INTO devices (
           device_id, network_id, parent_device_id, ip_address, name, hostname, type, zone, criticality,
-          mac_address, vendor, status, response_ms, last_seen, is_monitored, uptime_checks, uptime_success,
+          mac_address, vendor, check_port, status, response_ms, last_seen, is_monitored, uptime_checks, uptime_success,
           created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?, 1, 1, 1, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?, 1, 1, 1, ?, ?)`,
         [
           deviceId, networkId, isGateway ? '' : routerDeviceId, r.ip, defaultName, hostname,
-          inferredType, zone, criticality, mac, vendor, r.ms, now, now, now
+          inferredType, zone, criticality, mac, vendor, discoveredPort, r.ms, now, now, now
         ]
       );
       if (isGateway) routerDeviceId = deviceId;
