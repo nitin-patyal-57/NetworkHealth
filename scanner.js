@@ -154,18 +154,18 @@ function cidrToIps(cidr) {
   return ips;
 }
 
-function pingIp(ip, timeoutMs = 2000) {
+function pingIp(ip, timeoutMs = 2000, count = 1) {
   return new Promise((resolve) => {
     const start = Date.now();
     const cmd = isWindows()
-      ? `ping -n 1 -w ${timeoutMs} ${ip}`
-      : `ping -c 1 -W ${Math.max(1, Math.ceil(timeoutMs / 1000))} ${ip}`;
+      ? `ping -n ${count} -w ${timeoutMs} ${ip}`
+      : `ping -c ${count} -W ${Math.max(1, Math.ceil(timeoutMs / 1000))} ${ip}`;
 
-    exec(cmd, { timeout: timeoutMs + 2000 }, (error, stdout) => {
+    exec(cmd, { timeout: timeoutMs * count + 2000 }, (error, stdout) => {
       const elapsed = Date.now() - start;
       const out = (stdout || '').toString();
       const lower = out.toLowerCase();
-      const alive = !error && (lower.includes('ttl=') || lower.includes('bytes from'));
+      const alive = lower.includes('ttl=') || lower.includes('bytes from');
       let rtt = elapsed;
       const match = out.match(/time[=<]\s*(\d+(?:\.\d+)?)\s*ms/i);
       if (match) {
@@ -237,7 +237,7 @@ async function probeCommonTcpFast(ip, ports = [445, 80, 443, 3389, 22, 9100], ti
 async function scanSubnet(subnet, timeoutMs = 1500, networkId = '') {
   const ips = cidrToIps(subnet);
   const results = new Array(ips.length);
-  const batchSize = 48;
+  const batchSize = 24;
   const tcpPorts = ips.length <= 512 ? [445, 80, 443, 3389, 22, 9100] : [445, 80, 443];
   let onlineCount = 0;
 
@@ -246,7 +246,7 @@ async function scanSubnet(subnet, timeoutMs = 1500, networkId = '') {
   for (let i = 0; i < ips.length; i += batchSize) {
     const batch = ips.slice(i, i + batchSize);
     const batchRes = await Promise.all(batch.map(async (ip) => {
-      const ping = await pingIp(ip, timeoutMs);
+      const ping = await pingIp(ip, timeoutMs, 2);
       if (ping.alive) return { ip, alive: true, ms: ping.ms, tcpPort: 0 };
       const tcp = await probeCommonTcpFast(ip, tcpPorts, 350);
       if (tcp) return { ip, alive: true, ms: tcp.ms, tcpPort: tcp.port };
