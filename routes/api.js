@@ -227,16 +227,35 @@ router.post('/networks', requireOperator, async (req, res) => {
       return res.status(400).json({ ok: false, error: { code: 'VALIDATION', message: 'Network name and CIDR (e.g. 192.168.1.0/24) are required.' } });
     }
     cidrToIps(cidr);
-
-    const networkId = 'NET-' + Date.now() + '-' + Math.floor(Math.random() * 1000);
+    const cleanCidr = cidr.trim();
     const now = new Date().toISOString();
-    await run(
-      `INSERT INTO networks (network_id, name, cidr, gateway_ip, zone, vlan_id, description, scan_interval_mins, is_active, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-      [networkId, name.trim(), cidr.trim(), gateway_ip.trim(), zone.trim() || 'General', vlan_id.trim(), description.trim(), parseInt(scan_interval_mins || 0, 10) || 0, now, now]
-    );
+    const existing = await get('SELECT * FROM networks WHERE cidr = ?', [cleanCidr]);
 
-    await logAudit(req, 'ADD_NETWORK', networkId, `${name.trim()} (${cidr.trim()}) Zone: ${zone}`);
+    let networkId;
+    if (existing) {
+      networkId = existing.network_id;
+      await run(
+        `UPDATE networks SET name=?, gateway_ip=?, zone=?, vlan_id=?, description=?, updated_at=? WHERE network_id=?`,
+        [
+          name.trim(),
+          gateway_ip.trim() || existing.gateway_ip,
+          zone.trim() || existing.zone,
+          vlan_id.trim() || existing.vlan_id,
+          description.trim() || existing.description,
+          now,
+          networkId
+        ]
+      );
+      await logAudit(req, 'UPDATE_NETWORK_DUP', networkId, `Reused existing ${cleanCidr}`);
+    } else {
+      networkId = 'NET-' + Date.now() + '-' + Math.floor(Math.random() * 1000);
+      await run(
+        `INSERT INTO networks (network_id, name, cidr, gateway_ip, zone, vlan_id, description, scan_interval_mins, is_active, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+        [networkId, name.trim(), cleanCidr, gateway_ip.trim(), zone.trim() || 'General', vlan_id.trim(), description.trim(), parseInt(scan_interval_mins || 0, 10) || 0, now, now]
+      );
+      await logAudit(req, 'ADD_NETWORK', networkId, `${name.trim()} (${cleanCidr}) Zone: ${zone}`);
+    }
     const created = await get('SELECT * FROM networks WHERE network_id = ?', [networkId]);
     let scanSummary = null;
     if (autoScan && !activeScanRunning) {
