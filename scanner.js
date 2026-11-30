@@ -226,20 +226,35 @@ async function resolveHostname(ip) {
   }
 }
 
+async function probeCommonTcpFast(ip, ports = [445, 80, 443, 3389, 22, 9100], timeoutMs = 350) {
+  const checks = await Promise.all(ports.map(async (p) => {
+    const r = await checkTcpPort(ip, p, timeoutMs);
+    return r.open ? { port: p, ms: r.ms } : null;
+  }));
+  return checks.find(Boolean) || null;
+}
+
 async function scanSubnet(subnet, timeoutMs = 1500, networkId = '') {
   const ips = cidrToIps(subnet);
   const results = new Array(ips.length);
   const batchSize = 48;
+  const tcpPorts = ips.length <= 512 ? [445, 80, 443, 3389, 22, 9100] : [445, 80, 443];
   let onlineCount = 0;
 
   broadcast('scan_progress', { networkId, subnet, scanned: 0, total: ips.length, online: 0 });
 
   for (let i = 0; i < ips.length; i += batchSize) {
     const batch = ips.slice(i, i + batchSize);
-    const batchRes = await Promise.all(batch.map(ip => pingIp(ip, timeoutMs)));
+    const batchRes = await Promise.all(batch.map(async (ip) => {
+      const ping = await pingIp(ip, timeoutMs);
+      if (ping.alive) return { ip, alive: true, ms: ping.ms, tcpPort: 0 };
+      const tcp = await probeCommonTcpFast(ip, tcpPorts, 350);
+      if (tcp) return { ip, alive: true, ms: tcp.ms, tcpPort: tcp.port };
+      return { ip, alive: false, ms: 0, tcpPort: 0 };
+    }));
     batchRes.forEach((r, idx) => {
       if (r.alive) onlineCount++;
-      results[i + idx] = { ip: batch[idx], alive: r.alive, ms: r.ms };
+      results[i + idx] = r;
     });
 
     broadcast('scan_progress', {
@@ -320,13 +335,13 @@ async function saveScanResults(subnet, results, networkId = '', gatewayIp = '', 
 
     if (!existing) {
       const deviceId = 'DEV-' + Date.now() + '-' + Math.floor(Math.random() * 100000);
-      const inferredType = isGateway ? 'router' : 'device';
+      const discoveredPort = r.tcpPort || arpPortMap.get(r.ip) || 0;
+      const inferredType = isGateway ? 'router' : (discoveredPort === 9100 ? 'printer' : discoveredPort === 22 ? 'server' : 'device');
       const criticality = isGateway ? 'critical' : 'normal';
       const defaultName = isGateway
         ? `Gateway Router (${r.ip})`
         : (hostname ? hostname.split('.')[0] : `Device-${r.ip.split('.').slice(-2).join('-')}`);
 
-      const discoveredPort = arpPortMap.get(r.ip) || 0;
       await run(
         `INSERT INTO devices (
           device_id, network_id, parent_device_id, ip_address, name, hostname, type, zone, criticality,
@@ -340,6 +355,7 @@ async function saveScanResults(subnet, results, networkId = '', gatewayIp = '', 
       );
       if (isGateway) routerDeviceId = deviceId;
     } else {
+      const discoveredPort = r.tcpPort || arpPortMap.get(r.ip) || 0;
       await run(
         `UPDATE devices
          SET status='online',
@@ -349,11 +365,12 @@ async function saveScanResults(subnet, results, networkId = '', gatewayIp = '', 
              consecutive_failures=0,
              network_id=CASE WHEN network_id='' THEN ? ELSE network_id END,
              zone=CASE WHEN zone='' OR zone='General' THEN ? ELSE zone END,
+             check_port=CASE WHEN check_port=0 AND ? > 0 THEN ? ELSE check_port END,
              mac_address=CASE WHEN ? != '' THEN ? ELSE mac_address END,
              vendor=CASE WHEN ? != '' THEN ? ELSE vendor END,
              hostname=CASE WHEN ? != '' THEN ? ELSE hostname END
          WHERE device_id=?`,
-        [r.ms, now, now, networkId, zone, mac, mac, vendor, vendor, hostname, hostname, existing.device_id]
+        [r.ms, now, now, networkId, zone, discoveredPort, discoveredPort, mac, mac, vendor, vendor, hostname, hostname, existing.device_id]
       );
       if (isGateway) routerDeviceId = existing.device_id;
     }
