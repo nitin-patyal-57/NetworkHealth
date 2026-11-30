@@ -110,10 +110,18 @@ router.get('/dashboard', async (req, res) => {
       slaPercent: g.checks > 0 ? Number(((g.success / g.checks) * 100).toFixed(2)) : 100
     }));
 
+    const lanInterfaces = await detectLocalNetworks();
+    const port = req.app?.locals?.port || process.env.PORT || 8000;
+    const accessUrls = [
+      { interface: 'Localhost', url: `http://localhost:${port}` },
+      ...lanInterfaces.map(i => ({ interface: i.interface, ip: i.serverIp, url: `http://${i.serverIp}:${port}` }))
+    ];
+
     res.json({
       ok: true,
       data: {
         companyName: settings.company_name || 'Company Enterprise Network',
+        accessUrls,
         totalNetworks: networks.length,
         totalDevices: devices.length,
         onlineDevices: online,

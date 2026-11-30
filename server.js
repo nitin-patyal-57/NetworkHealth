@@ -1,6 +1,7 @@
 require('dotenv').config();
 const express = require('express');
 const session = require('express-session');
+const os = require('os');
 const path = require('path');
 const cors = require('cors');
 const { init, run } = require('./database');
@@ -8,6 +9,7 @@ const { init, run } = require('./database');
 const app = express();
 const PORT = process.env.PORT || 8000;
 const HOST = process.env.HOST || '0.0.0.0';
+app.locals.port = PORT;
 
 app.use(cors({
   origin: function (origin, callback) {
@@ -24,6 +26,8 @@ app.use(session({
   resave: false,
   saveUninitialized: false,
   cookie: {
+    httpOnly: true,
+    sameSite: 'lax',
     secure: process.env.COOKIE_SECURE === 'true',
     maxAge: 24 * 60 * 60 * 1000
   }
@@ -87,13 +91,32 @@ process.on('unhandledRejection', (reason) => {
   console.error('[24x7 UnhandledRejection]', reason);
 });
 
+function getLanUrls(port) {
+  const urls = [];
+  const interfaces = os.networkInterfaces();
+  for (const [iface, addrs] of Object.entries(interfaces)) {
+    for (const addr of addrs || []) {
+      if (addr.family === 'IPv4' && !addr.internal && !addr.address.startsWith('169.254.')) {
+        urls.push({ interface: iface, ip: addr.address, url: `http://${addr.address}:${port}` });
+      }
+    }
+  }
+  return urls;
+}
+
 init().then(() => {
   app.listen(PORT, HOST, () => {
+    const lanUrls = getLanUrls(PORT);
     console.log('================================================');
     console.log('  Company Enterprise Network Monitor (24x7)');
     console.log('================================================');
     console.log('Local access:   http://localhost:' + PORT);
-    console.log('Network access: http://0.0.0.0:' + PORT);
+    if (lanUrls.length > 0) {
+      lanUrls.forEach(u => console.log(`LAN IP access:  ${u.url} (${u.interface})`));
+    } else {
+      console.log('LAN IP access:  http://<this-pc-ip>:' + PORT);
+    }
+    console.log('Bind address:   ' + HOST + ':' + PORT);
     console.log('Default login:  admin@local / admin123');
     console.log('LAN Auto-Sync:  Active (watches attached LANs)');
     console.log('================================================');

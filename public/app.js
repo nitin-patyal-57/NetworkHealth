@@ -241,7 +241,25 @@ async function loadDashboard() {
 
   renderZones(dash.zones || [], dash.activeAlerts || []);
   renderScanLogs();
+  renderAccessUrls(dash.accessUrls || []);
 }
+
+function renderAccessUrls(urls) {
+  const el = document.getElementById('access-urls-list');
+  if (!el) return;
+  el.innerHTML = urls.length
+    ? urls.map(u => `
+        <div class="detected-row">
+          <div><strong>${escapeHtml(u.interface)}</strong> <span class="mono" style="margin-left:8px;color:#93c5fd;">${escapeHtml(u.url)}</span></div>
+          <button class="btn btn-secondary btn-sm" onclick="copyText('${escapeHtml(u.url)}')">Copy URL</button>
+        </div>`).join('')
+    : '<div class="muted small">No network addresses detected.</div>';
+}
+window.copyText = (txt) => {
+  navigator.clipboard?.writeText(txt).then(() => {
+    showPopupNotification({ title: 'Copied', message: txt, severity: 'resolved' });
+  }).catch(() => {});
+};
 
 async function loadNetworks() {
   state.networks = await api('/api/networks');
@@ -1294,12 +1312,19 @@ document.getElementById('toggle-sound').onclick = () => {
 
 function updateNotifyButton() {
   const btn = document.getElementById('toggle-desktop-notify');
-  if (!('Notification' in window)) return btn.classList.add('hidden');
+  if (!('Notification' in window) || !window.isSecureContext) {
+    btn.title = 'Desktop browser pop-ups require localhost or HTTPS; in-app pop-ups and sound still work over LAN IP.';
+    btn.classList.add('hidden');
+    return;
+  }
   if (Notification.permission === 'granted') { btn.textContent = 'Pop-ups: ON'; btn.classList.add('active'); }
   else { btn.textContent = 'Enable Pop-ups'; btn.classList.remove('active'); }
 }
 document.getElementById('toggle-desktop-notify').onclick = async () => {
-  if ('Notification' in window) { await Notification.requestPermission(); updateNotifyButton(); }
+  if ('Notification' in window && window.isSecureContext) {
+    await Notification.requestPermission();
+    updateNotifyButton();
+  }
 };
 
 document.getElementById('login-form').onsubmit = async (e) => {

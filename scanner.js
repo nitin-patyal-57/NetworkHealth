@@ -710,7 +710,7 @@ async function pruneOldMetrics() {
         SELECT metric_id FROM device_metrics ORDER BY recorded_at DESC LIMIT 30000
       )
     `);
-  } catch {}
+  } catch { }
 }
 
 /**

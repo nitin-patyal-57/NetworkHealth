@@ -14,7 +14,12 @@ Self-hosted enterprise network topology mapper, 24x7 monitor, and targeted email
 npm install
 npm start
 ```
-Open `http://localhost:8000` (default login: `admin@local` / `admin123`).
+Open `http://localhost:8000` or your PC's LAN IP (`http://<server-ip>:8000`, printed in the console on startup) with default login `admin@local` / `admin123`.
+
+To allow other PCs on the company network to open `http://<server-ip>:8000`, run PowerShell as Administrator:
+```powershell
+powershell -ExecutionPolicy Bypass -File .\open-firewall.ps1
+```
 
 ## Running 24x7 on a Dedicated Windows PC
 1. **Manual 24x7 Watchdog:** Double-click `start-24x7.bat` or run `node watchdog.js`.
