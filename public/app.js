@@ -240,8 +240,44 @@ async function loadDashboard() {
   }
 
   renderZones(dash.zones || [], dash.activeAlerts || []);
+  renderAnalytics(dash);
   renderScanLogs();
   renderAccessUrls(dash.accessUrls || []);
+}
+
+function renderAnalytics(dash) {
+  document.getElementById('dash-avg-latency').textContent = `Fleet Avg: ${dash.avgFleetLatencyMs || 0} ms`;
+  document.getElementById('dash-total-bw').textContent = `In/Out: ${dash.totalBwInKbps || 0} / ${dash.totalBwOutKbps || 0} Kbps`;
+
+  const slowEl = document.getElementById('analytics-slow-list');
+  const slowList = dash.topSlowDevices || [];
+  slowEl.innerHTML = slowList.length
+    ? slowList.map(d => `
+        <div class="mini-row" onclick="locateAlertDevice('${d.device_id}')">
+          <div><strong>${escapeHtml(d.name)}</strong> <span class="mono muted">${escapeHtml(d.ip_address)}</span></div>
+          <strong style="color:${d.response_ms > 350 ? '#fbbf24' : '#4ade80'}">${d.response_ms} ms</strong>
+        </div>`).join('')
+    : '<div class="muted small">No latency samples yet.</div>';
+
+  const bwEl = document.getElementById('analytics-bw-list');
+  const bwList = dash.topBandwidthDevices || [];
+  bwEl.innerHTML = bwList.length
+    ? bwList.map(d => `
+        <div class="mini-row" onclick="locateAlertDevice('${d.device_id}')">
+          <div><strong>${escapeHtml(d.name)}</strong>${d.cpu_percent !== null && d.cpu_percent !== undefined ? ` <span class="muted">CPU ${d.cpu_percent}%</span>` : ''}</div>
+          <span class="mono" style="color:#93c5fd;">↓${d.bw_in_kbps} / ↑${d.bw_out_kbps} Kbps</span>
+        </div>`).join('')
+    : '<div class="muted small">Enable SNMP on routers/switches to view live CPU, RAM &amp; Kbps traffic.</div>';
+
+  const venEl = document.getElementById('analytics-vendor-list');
+  const venList = dash.vendorSummary || [];
+  venEl.innerHTML = venList.length
+    ? venList.map(v => `
+        <div class="mini-row" style="cursor:default;">
+          <span>${escapeHtml(v.vendor)}</span>
+          <strong>${v.count}</strong>
+        </div>`).join('')
+    : '<div class="muted small">No vendor MAC data yet.</div>';
 }
 
 function renderAccessUrls(urls) {
@@ -310,6 +346,9 @@ async function loadSettings() {
   document.getElementById('set-default-esc-email').value = state.settings.default_escalation_email || '';
   document.getElementById('set-rescan-mins').value = state.settings.auto_rescan_minutes ?? '5';
   document.getElementById('set-auto-lan').checked = state.settings.auto_discover_lan !== 'false';
+  document.getElementById('set-snmp-comm').value = state.settings.default_snmp_community || 'public';
+  document.getElementById('set-webhook-url').value = state.settings.webhook_url || '';
+  document.getElementById('set-webhook-enabled').checked = state.settings.webhook_enabled === 'true';
   document.getElementById('set-alert-down').checked = state.settings.alert_on_down === 'true';
   document.getElementById('set-alert-slow').checked = state.settings.alert_on_slow === 'true';
   document.getElementById('set-alert-recovery').checked = state.settings.alert_on_recovery === 'true';
@@ -764,7 +803,7 @@ function populateInspector(dev) {
   document.getElementById('insp-ms').textContent = dev.status === 'online' ? `${dev.response_ms} ms` : '—';
   document.getElementById('insp-zone').textContent = dev.zone || 'General';
   document.getElementById('insp-mac').textContent = dev.mac_address || '—';
-  document.getElementById('insp-loss').textContent = `${dev.last_packet_loss || 0}%`;
+  document.getElementById('insp-vendor').textContent = dev.vendor || '—';
 
   document.getElementById('insp-edit-name').value = dev.name || '';
   document.getElementById('insp-edit-type').value = dev.type || 'device';
@@ -773,7 +812,12 @@ function populateInspector(dev) {
   document.getElementById('insp-edit-port').value = dev.check_port || 0;
   document.getElementById('insp-edit-mac').value = dev.mac_address || '';
   document.getElementById('insp-edit-threshold').value = dev.failure_threshold || 2;
+  document.getElementById('insp-edit-http').value = dev.http_url || '';
+  document.getElementById('insp-edit-snmp').checked = Boolean(dev.snmp_enabled);
+  document.getElementById('insp-edit-snmp-comm').value = dev.snmp_community || 'public';
   document.getElementById('insp-edit-location').value = dev.location || '';
+
+  renderSnmpBox(dev);
   document.getElementById('insp-edit-owner').value = dev.owner_name || '';
   document.getElementById('insp-edit-email').value = dev.alert_email || '';
   document.getElementById('insp-edit-esc-email').value = dev.escalation_email || '';
@@ -810,6 +854,9 @@ document.getElementById('insp-form').onsubmit = async (e) => {
         parent_device_id: document.getElementById('insp-edit-parent').value,
         mac_address: document.getElementById('insp-edit-mac').value,
         failure_threshold: parseInt(document.getElementById('insp-edit-threshold').value || '2', 10),
+        http_url: document.getElementById('insp-edit-http').value,
+        snmp_enabled: document.getElementById('insp-edit-snmp').checked,
+        snmp_community: document.getElementById('insp-edit-snmp-comm').value,
         location: document.getElementById('insp-edit-location').value,
         owner_name: document.getElementById('insp-edit-owner').value,
         alert_email: document.getElementById('insp-edit-email').value,
@@ -865,6 +912,44 @@ async function runDiag(includeTrace) {
 }
 document.getElementById('diag-run-btn').onclick = () => runDiag(false);
 document.getElementById('diag-trace-btn').onclick = () => runDiag(true);
+document.getElementById('diag-snmp-btn').onclick = async () => {
+  const id = document.getElementById('insp-id').value;
+  const out = document.getElementById('diag-results');
+  out.textContent = 'Polling SNMP (CPU, RAM, uptime, interface traffic)...';
+  try {
+    const res = await api(`/api/devices/${id}/snmp-poll`, {
+      method: 'POST',
+      body: JSON.stringify({ community: document.getElementById('insp-edit-snmp-comm').value || 'public' })
+    });
+    renderSnmpBox(res.device);
+    out.textContent = `SNMP poll succeeded (${res.snmp.interfaces.length} interfaces).`;
+    await refreshAllData();
+  } catch (err) { out.textContent = err.message; }
+};
+
+function renderSnmpBox(dev) {
+  const box = document.getElementById('snmp-telemetry-box');
+  if (!box) return;
+  if (!dev.snmp_enabled && !dev.snmp_sys_descr) {
+    box.classList.add('hidden');
+    return;
+  }
+  let ifaces = [];
+  try { ifaces = JSON.parse(dev.snmp_interfaces_json || '[]'); } catch {}
+  const upHrs = dev.snmp_uptime_sec ? (dev.snmp_uptime_sec / 3600).toFixed(1) + 'h' : '—';
+  box.classList.remove('hidden');
+  box.innerHTML = `
+    <div style="font-weight:700;font-size:12px;margin-bottom:4px;">SNMP Hardware &amp; Traffic</div>
+    <div class="small muted">${escapeHtml(dev.snmp_sys_descr || '')}</div>
+    <div class="small" style="margin:6px 0;">
+      CPU: <strong>${dev.cpu_percent !== null && dev.cpu_percent !== undefined ? dev.cpu_percent + '%' : '—'}</strong> •
+      RAM: <strong>${dev.ram_percent !== null && dev.ram_percent !== undefined ? dev.ram_percent + '%' : '—'}</strong> •
+      Uptime: <strong>${upHrs}</strong> •
+      Traffic: <strong>↓${dev.bw_in_kbps || 0} / ↑${dev.bw_out_kbps || 0} Kbps</strong>
+    </div>
+    ${ifaces.length ? `<div style="max-height:140px;overflow:auto;">${ifaces.slice(0, 12).map(i => `<div class="small" style="display:flex;justify-content:space-between;padding:2px 0;border-top:1px solid #1e293b;"><span>${i.up ? '🟢' : '🔴'} ${escapeHtml(i.name)} (${i.speedMbps}M)</span><span class="mono">↓${i.inKbps} ↑${i.outKbps}</span></div>`).join('')}</div>` : ''}
+  `;
+}
 document.getElementById('diag-wol-btn').onclick = async () => {
   const id = document.getElementById('insp-id').value;
   try {
@@ -1157,6 +1242,9 @@ document.getElementById('monitor-settings-form').onsubmit = async (e) => {
         default_escalation_email: document.getElementById('set-default-esc-email').value,
         auto_rescan_minutes: document.getElementById('set-rescan-mins').value,
         auto_discover_lan: document.getElementById('set-auto-lan').checked ? 'true' : 'false',
+        default_snmp_community: document.getElementById('set-snmp-comm').value,
+        webhook_url: document.getElementById('set-webhook-url').value,
+        webhook_enabled: document.getElementById('set-webhook-enabled').checked ? 'true' : 'false',
         alert_on_down: document.getElementById('set-alert-down').checked ? 'true' : 'false',
         alert_on_slow: document.getElementById('set-alert-slow').checked ? 'true' : 'false',
         alert_on_recovery: document.getElementById('set-alert-recovery').checked ? 'true' : 'false',

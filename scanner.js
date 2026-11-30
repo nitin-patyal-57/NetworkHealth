@@ -6,6 +6,7 @@ const { exec } = require('child_process');
 const { run, get, all } = require('./database');
 const { sendAlertEmail } = require('./emailer');
 const { broadcast } = require('./events');
+const { lookupMacVendor, pollSnmpDevice } = require('./snmp');
 
 function isWindows() {
   return process.platform === 'win32';
@@ -285,8 +286,9 @@ async function saveScanResults(subnet, results, networkId = '', gatewayIp = '', 
   }
 
   for (const r of aliveResults) {
-    const existing = await get('SELECT device_id, mac_address, hostname FROM devices WHERE ip_address = ?', [r.ip]);
+    const existing = await get('SELECT device_id, mac_address, hostname, vendor FROM devices WHERE ip_address = ?', [r.ip]);
     const mac = arpMap.get(r.ip) || '';
+    const vendor = lookupMacVendor(mac);
     const hostname = hostnameMap.get(r.ip) || '';
     const isGateway = routerIp && r.ip === routerIp;
 
@@ -301,12 +303,12 @@ async function saveScanResults(subnet, results, networkId = '', gatewayIp = '', 
       await run(
         `INSERT INTO devices (
           device_id, network_id, parent_device_id, ip_address, name, hostname, type, zone, criticality,
-          mac_address, status, response_ms, last_seen, is_monitored, uptime_checks, uptime_success,
+          mac_address, vendor, status, response_ms, last_seen, is_monitored, uptime_checks, uptime_success,
           created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?, 1, 1, 1, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?, 1, 1, 1, ?, ?)`,
         [
           deviceId, networkId, isGateway ? '' : routerDeviceId, r.ip, defaultName, hostname,
-          inferredType, zone, criticality, mac, r.ms, now, now, now
+          inferredType, zone, criticality, mac, vendor, r.ms, now, now, now
         ]
       );
       if (isGateway) routerDeviceId = deviceId;
@@ -321,9 +323,10 @@ async function saveScanResults(subnet, results, networkId = '', gatewayIp = '', 
              network_id=CASE WHEN network_id='' THEN ? ELSE network_id END,
              zone=CASE WHEN zone='' OR zone='General' THEN ? ELSE zone END,
              mac_address=CASE WHEN ? != '' THEN ? ELSE mac_address END,
+             vendor=CASE WHEN ? != '' THEN ? ELSE vendor END,
              hostname=CASE WHEN ? != '' THEN ? ELSE hostname END
          WHERE device_id=?`,
-        [r.ms, now, now, networkId, zone, mac, mac, hostname, hostname, existing.device_id]
+        [r.ms, now, now, networkId, zone, mac, mac, vendor, vendor, hostname, hostname, existing.device_id]
       );
       if (isGateway) routerDeviceId = existing.device_id;
     }
@@ -425,7 +428,10 @@ async function dispatchDeviceEmail(device, alertType, { title, severityLabel, co
         </div>
       </div>
     `;
-    return await sendAlertEmail(title, html, recipients.join(','));
+    const emailRes = await sendAlertEmail(title, html, recipients.join(','));
+    const settings = await getSettingsMap();
+    await sendWebhookNotification(settings, { title, message: reason, severity: alertType === 'device_recovered' ? 'resolved' : 'critical' });
+    return emailRes;
   } catch (e) {
     return { sent: false, to: '', error: e.message };
   }
@@ -607,6 +613,38 @@ async function handleDeviceTransition(device, { alive, ms, issueReason }, settin
   return { deviceId: device.device_id, status: newStatus, ms: 0 };
 }
 
+async function sendWebhookNotification(settings, { title, message, severity }) {
+  try {
+    if (settings.webhook_enabled !== 'true' || !settings.webhook_url || !settings.webhook_url.trim()) return;
+    const url = settings.webhook_url.trim();
+    const emoji = severity === 'critical' ? '🚨' : severity === 'warning' ? '⚠️' : '✅';
+    const text = `${emoji} **${title}**\n${message}`;
+    await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, content: text, summary: title, title, message, severity })
+    });
+  } catch (e) {
+    console.error('Webhook dispatch failed:', e.message);
+  }
+}
+
+async function checkHttpEndpoint(url, timeoutMs = 2500) {
+  if (!url || !url.trim()) return { ok: true, status: 0, ms: 0 };
+  const start = Date.now();
+  const controller = new AbortController();
+  const t = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url.trim(), { method: 'GET', signal: controller.signal });
+    const ms = Math.max(1, Date.now() - start);
+    return { ok: res.status < 500, status: res.status, ms };
+  } catch (err) {
+    return { ok: false, status: 0, ms: 0, error: err.message };
+  } finally {
+    clearTimeout(t);
+  }
+}
+
 async function checkDevice(device, settingsCache = null) {
   const settings = settingsCache || await getSettingsMap();
   const timeout = parseInt(settings.ping_timeout || '2000', 10);
@@ -630,6 +668,51 @@ async function checkDevice(device, settingsCache = null) {
         ? `TCP port ${checkPort} unreachable`
         : `Host offline & TCP port ${checkPort} unreachable`;
     }
+  }
+
+  // Optional HTTP/HTTPS endpoint check (e.g. ERP / MES web health URL)
+  if (device.http_url && device.http_url.trim()) {
+    const httpRes = await checkHttpEndpoint(device.http_url, timeout + 1000);
+    await run('UPDATE devices SET http_status = ? WHERE device_id = ?', [httpRes.status, device.device_id]);
+    if (!httpRes.ok) {
+      alive = false;
+      ms = 0;
+      issueReason = httpRes.status ? `HTTP endpoint returned ${httpRes.status}` : `HTTP endpoint unreachable (${device.http_url})`;
+    } else if (!alive) {
+      alive = true;
+      ms = httpRes.ms;
+      issueReason = '';
+    }
+  }
+
+  // Optional SNMP hardware & interface bandwidth polling when enabled
+  if (alive && device.snmp_enabled) {
+    const comm = device.snmp_community || settings.default_snmp_community || 'public';
+    const snmpData = await pollSnmpDevice(device.ip_address, comm, Math.min(timeout, 1500));
+    if (snmpData.reachable) {
+      await run(
+        `UPDATE devices SET
+          snmp_sys_descr=?, snmp_uptime_sec=?, cpu_percent=?, ram_percent=?,
+          bw_in_kbps=?, bw_out_kbps=?, snmp_interfaces_json=?
+         WHERE device_id=?`,
+        [
+          snmpData.sysDescr.slice(0, 300),
+          snmpData.uptimeSec || 0,
+          snmpData.cpuPercent,
+          snmpData.ramPercent,
+          snmpData.bwInKbps || 0,
+          snmpData.bwOutKbps || 0,
+          JSON.stringify(snmpData.interfaces || []),
+          device.device_id
+        ]
+      );
+    }
+  }
+
+  // Fill vendor if MAC present and vendor missing
+  if (device.mac_address && !device.vendor) {
+    const v = lookupMacVendor(device.mac_address);
+    if (v) await run('UPDATE devices SET vendor = ? WHERE device_id = ?', [v, device.device_id]);
   }
 
   return handleDeviceTransition(device, { alive, ms, issueReason }, settings);

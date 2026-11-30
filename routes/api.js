@@ -19,6 +19,7 @@ const {
   runTraceroute
 } = require('../scanner');
 const { sendTestEmail, resetTransporter } = require('../emailer');
+const { lookupMacVendor, pollSnmpDevice } = require('../snmp');
 
 let activeScanRunning = false;
 
@@ -73,6 +74,39 @@ router.get('/dashboard', async (req, res) => {
     const totalChecks = devices.reduce((acc, d) => acc + (d.uptime_checks || 0), 0);
     const totalSuccess = devices.reduce((acc, d) => acc + (d.uptime_success || 0), 0);
     const overallSla = totalChecks > 0 ? Number(((totalSuccess / totalChecks) * 100).toFixed(2)) : 100;
+
+    // Dashboard Analytics: Top High-Latency, Bandwidth, and Hardware Vendors
+    const onlineWithLat = devices.filter(d => d.status === 'online' && d.response_ms > 0);
+    const avgFleetLatencyMs = onlineWithLat.length
+      ? Math.round(onlineWithLat.reduce((a, d) => a + d.response_ms, 0) / onlineWithLat.length)
+      : 0;
+    const topSlowDevices = [...onlineWithLat]
+      .sort((a, b) => b.response_ms - a.response_ms)
+      .slice(0, 6)
+      .map(d => ({ device_id: d.device_id, name: d.name, ip_address: d.ip_address, zone: d.zone, response_ms: d.response_ms }));
+
+    const topBandwidthDevices = [...devices]
+      .filter(d => (d.bw_in_kbps || 0) + (d.bw_out_kbps || 0) > 0)
+      .sort((a, b) => ((b.bw_in_kbps || 0) + (b.bw_out_kbps || 0)) - ((a.bw_in_kbps || 0) + (a.bw_out_kbps || 0)))
+      .slice(0, 6)
+      .map(d => ({
+        device_id: d.device_id, name: d.name, ip_address: d.ip_address,
+        bw_in_kbps: d.bw_in_kbps || 0, bw_out_kbps: d.bw_out_kbps || 0,
+        cpu_percent: d.cpu_percent, ram_percent: d.ram_percent
+      }));
+
+    const totalBwInKbps = Number(devices.reduce((a, d) => a + (d.bw_in_kbps || 0), 0).toFixed(1));
+    const totalBwOutKbps = Number(devices.reduce((a, d) => a + (d.bw_out_kbps || 0), 0).toFixed(1));
+
+    const vendorCounts = new Map();
+    for (const d of devices) {
+      const v = d.vendor || 'Unidentified';
+      vendorCounts.set(v, (vendorCounts.get(v) || 0) + 1);
+    }
+    const vendorSummary = Array.from(vendorCounts.entries())
+      .map(([vendor, count]) => ({ vendor, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 8);
 
     // Group by Zone / Production Line
     const zoneMap = new Map();
@@ -130,6 +164,12 @@ router.get('/dashboard', async (req, res) => {
         slowDevices: slow,
         criticalDown,
         overallSla,
+        avgFleetLatencyMs,
+        totalBwInKbps,
+        totalBwOutKbps,
+        topSlowDevices,
+        topBandwidthDevices,
+        vendorSummary,
         activeAlertsCount: activeAlerts.length,
         activeAlerts,
         zones,
@@ -463,16 +503,19 @@ router.post('/devices', requireOperator, async (req, res) => {
     }
     const deviceId = 'DEV-' + Date.now() + '-' + Math.floor(Math.random() * 10000);
     const now = new Date().toISOString();
+    const vendor = (b.vendor || '').trim() || lookupMacVendor(b.mac_address);
     await run(
       `INSERT INTO devices (
         device_id, network_id, parent_device_id, ip_address, name, hostname, type, zone, criticality,
-        location, mac_address, status, response_ms, is_monitored, owner_name, alert_email,
+        location, mac_address, vendor, http_url, snmp_enabled, snmp_community, status, response_ms, is_monitored, owner_name, alert_email,
         escalation_email, escalation_minutes, failure_threshold, check_port, notes, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         deviceId, b.network_id || '', b.parent_device_id || '', b.ip_address.trim(), b.name.trim(),
         (b.hostname || '').trim(), b.type || 'device', (b.zone || 'General').trim(), b.criticality || 'normal',
-        (b.location || '').trim(), (b.mac_address || '').trim(), b.is_monitored === false ? 0 : 1,
+        (b.location || '').trim(), (b.mac_address || '').trim(), vendor, (b.http_url || '').trim(),
+        b.snmp_enabled ? 1 : 0, (b.snmp_community || 'public').trim(),
+        b.is_monitored === false ? 0 : 1,
         (b.owner_name || '').trim(), (b.alert_email || '').trim(), (b.escalation_email || '').trim(),
         parseInt(b.escalation_minutes || 15, 10) || 15, parseInt(b.failure_threshold || 1, 10) || 1,
         parseInt(b.check_port || 0, 10) || 0, (b.notes || '').trim(), now, now
@@ -536,7 +579,8 @@ router.put('/devices/:id', requireOperator, async (req, res) => {
     const now = new Date().toISOString();
     await run(
       `UPDATE devices SET
-        ip_address=?, name=?, hostname=?, type=?, zone=?, criticality=?, location=?, mac_address=?,
+        ip_address=?, name=?, hostname=?, type=?, zone=?, criticality=?, location=?, mac_address=?, vendor=?,
+        http_url=?, snmp_enabled=?, snmp_community=?,
         network_id=?, parent_device_id=?, owner_name=?, alert_email=?, escalation_email=?,
         escalation_minutes=?, failure_threshold=?, check_port=?, is_monitored=?, notes=?,
         pos_x=?, pos_y=?, updated_at=?
@@ -550,6 +594,10 @@ router.put('/devices/:id', requireOperator, async (req, res) => {
         b.criticality !== undefined ? b.criticality : existing.criticality,
         b.location !== undefined ? b.location.trim() : existing.location,
         b.mac_address !== undefined ? b.mac_address.trim() : existing.mac_address,
+        b.vendor !== undefined ? b.vendor.trim() : (existing.vendor || lookupMacVendor(b.mac_address || existing.mac_address)),
+        b.http_url !== undefined ? b.http_url.trim() : existing.http_url,
+        b.snmp_enabled !== undefined ? (b.snmp_enabled ? 1 : 0) : existing.snmp_enabled,
+        b.snmp_community !== undefined ? b.snmp_community.trim() : existing.snmp_community,
         b.network_id !== undefined ? b.network_id : existing.network_id,
         b.parent_device_id !== undefined ? b.parent_device_id : existing.parent_device_id,
         b.owner_name !== undefined ? b.owner_name.trim() : existing.owner_name,
@@ -596,6 +644,35 @@ router.post('/devices/:id/check', requireOperator, async (req, res) => {
     res.json({ ok: true, data: { ...checkRes, device: updated } });
   } catch (err) {
     res.status(500).json({ ok: false, error: { code: 'SERVER_ERROR', message: err.message } });
+  }
+});
+
+// Live SNMP Telemetry Poll (CPU, RAM, Bandwidth, Interface Ports)
+router.post('/devices/:id/snmp-poll', requireOperator, async (req, res) => {
+  try {
+    const device = await get('SELECT * FROM devices WHERE device_id = ?', [req.params.id]);
+    if (!device) return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Device not found.' } });
+    const settings = await getSettingsMap();
+    const community = (req.body?.community || device.snmp_community || settings.default_snmp_community || 'public').trim();
+    const snmpData = await pollSnmpDevice(device.ip_address, community, 1800);
+    if (!snmpData.reachable) {
+      return res.status(400).json({ ok: false, error: { code: 'SNMP_UNREACHABLE', message: `SNMP not responding on ${device.ip_address} (community "${community}")` } });
+    }
+    await run(
+      `UPDATE devices SET
+        snmp_enabled=1, snmp_community=?, snmp_sys_descr=?, snmp_uptime_sec=?,
+        cpu_percent=?, ram_percent=?, bw_in_kbps=?, bw_out_kbps=?, snmp_interfaces_json=?
+       WHERE device_id=?`,
+      [
+        community, snmpData.sysDescr.slice(0, 300), snmpData.uptimeSec || 0,
+        snmpData.cpuPercent, snmpData.ramPercent, snmpData.bwInKbps || 0, snmpData.bwOutKbps || 0,
+        JSON.stringify(snmpData.interfaces || []), device.device_id
+      ]
+    );
+    await logAudit(req, 'SNMP_POLL', device.device_id, `${device.ip_address} (${snmpData.interfaces.length} interfaces)`);
+    res.json({ ok: true, data: { snmp: snmpData, device: await get('SELECT * FROM devices WHERE device_id = ?', [device.device_id]) } });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: { code: 'SNMP_ERROR', message: err.message } });
   }
 });
 

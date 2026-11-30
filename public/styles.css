@@ -177,6 +177,17 @@ input:focus, select:focus, textarea:focus { border-color: var(--primary); }
   display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
   gap: 14px; margin-bottom: 18px;
 }
+.analytics-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  gap: 14px; margin-bottom: 16px;
+}
+.mini-list { display: flex; flex-direction: column; gap: 7px; }
+.mini-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  background: var(--bg-elev); border: 1px solid var(--border); border-radius: 7px;
+  padding: 7px 10px; font-size: 12px; cursor: pointer;
+}
+.mini-row:hover { border-color: var(--primary); }
 .zone-card {
   background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius);
   padding: 15px; display: flex; flex-direction: column; gap: 10px;

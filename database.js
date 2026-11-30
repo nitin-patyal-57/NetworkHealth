@@ -120,6 +120,18 @@ async function init() {
     ['uptime_success', 'INTEGER DEFAULT 0'],
     ['downtime_started_at', "TEXT DEFAULT ''"],
     ['notes', "TEXT DEFAULT ''"],
+    ['vendor', "TEXT DEFAULT ''"],
+    ['http_url', "TEXT DEFAULT ''"],
+    ['http_status', 'INTEGER DEFAULT 0'],
+    ['snmp_enabled', 'INTEGER DEFAULT 0'],
+    ['snmp_community', "TEXT DEFAULT 'public'"],
+    ['snmp_sys_descr', "TEXT DEFAULT ''"],
+    ['snmp_uptime_sec', 'INTEGER DEFAULT 0'],
+    ['cpu_percent', 'REAL DEFAULT NULL'],
+    ['ram_percent', 'REAL DEFAULT NULL'],
+    ['bw_in_kbps', 'REAL DEFAULT 0'],
+    ['bw_out_kbps', 'REAL DEFAULT 0'],
+    ['snmp_interfaces_json', "TEXT DEFAULT ''"],
     ['pos_x', 'REAL DEFAULT NULL'],
     ['pos_y', 'REAL DEFAULT NULL']
   ];
@@ -277,7 +289,10 @@ async function init() {
     'default_escalation_email': '',
     'slow_threshold_ms': '350',
     'auto_discover_lan': 'true',
-    'auto_rescan_minutes': '5'
+    'auto_rescan_minutes': '5',
+    'default_snmp_community': 'public',
+    'webhook_enabled': 'false',
+    'webhook_url': ''
   };
   for (const [key, value] of Object.entries(defaultSettings)) {
     const existing = await get('SELECT key FROM settings WHERE key = ?', [key]);

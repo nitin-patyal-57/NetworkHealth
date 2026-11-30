@@ -138,6 +138,31 @@
 
         <div id="zones-grid" class="zones-grid"></div>
 
+        <!-- Executive Network Analytics Row -->
+        <div class="analytics-grid">
+          <div class="card">
+            <div class="card-head-row">
+              <h3>Top High-Latency Devices</h3>
+              <span id="dash-avg-latency" class="muted small">Fleet Avg: —</span>
+            </div>
+            <div id="analytics-slow-list" class="mini-list"></div>
+          </div>
+          <div class="card">
+            <div class="card-head-row">
+              <h3>SNMP Bandwidth &amp; CPU Telemetry</h3>
+              <span id="dash-total-bw" class="muted small">In/Out: 0 / 0 Kbps</span>
+            </div>
+            <div id="analytics-bw-list" class="mini-list"></div>
+          </div>
+          <div class="card">
+            <div class="card-head-row">
+              <h3>Hardware Vendors (OUI)</h3>
+              <span class="muted small">Auto-detected from MAC</span>
+            </div>
+            <div id="analytics-vendor-list" class="mini-list"></div>
+          </div>
+        </div>
+
         <div class="card">
           <div class="card-head-row">
             <h3>Active Critical &amp; Production Incidents</h3>
@@ -250,7 +275,7 @@
                 <div><span>Latency</span><strong id="insp-ms">—</strong></div>
                 <div><span>Zone / Line</span><strong id="insp-zone">—</strong></div>
                 <div><span>MAC</span><strong id="insp-mac" class="mono">—</strong></div>
-                <div><span>Packet Loss</span><strong id="insp-loss">0%</strong></div>
+                <div><span>Vendor</span><strong id="insp-vendor">—</strong></div>
               </div>
 
               <!-- Tab 1: Config & Alert Routing -->
@@ -310,6 +335,20 @@
                   </div>
                 </div>
                 <div class="form-group">
+                  <label>HTTP/HTTPS Health URL (optional ERP/Web check)</label>
+                  <input type="text" id="insp-edit-http" placeholder="http://192.168.10.30/health" />
+                </div>
+                <div class="form-row">
+                  <div class="form-check" style="margin-top:18px;">
+                    <input type="checkbox" id="insp-edit-snmp" />
+                    <label for="insp-edit-snmp">Poll SNMP Telemetry</label>
+                  </div>
+                  <div class="form-group">
+                    <label>SNMP Community</label>
+                    <input type="text" id="insp-edit-snmp-comm" placeholder="public" />
+                  </div>
+                </div>
+                <div class="form-group">
                   <label>Location</label>
                   <input type="text" id="insp-edit-location" />
                 </div>
@@ -352,11 +391,13 @@
                   <svg id="insp-sparkline" width="100%" height="64" viewBox="0 0 280 64"></svg>
                 </div>
                 <div class="insp-actions" style="margin-bottom:10px;">
-                  <button type="button" id="diag-run-btn" class="btn btn-primary btn-sm">Run 5-Ping &amp; Port Probe</button>
+                  <button type="button" id="diag-run-btn" class="btn btn-primary btn-sm">5-Ping &amp; Ports</button>
+                  <button type="button" id="diag-snmp-btn" class="btn btn-secondary btn-sm">Poll SNMP</button>
                   <button type="button" id="diag-trace-btn" class="btn btn-secondary btn-sm">Traceroute</button>
                   <button type="button" id="diag-wol-btn" class="btn btn-secondary btn-sm">Wake-on-LAN</button>
                 </div>
-                <div id="diag-results" class="diag-results muted small">Run diagnostics to inspect packet loss, jitter, open PLC/ERP ports (502, 4840, 3389, 80, 443), or send a Wake-on-LAN power packet.</div>
+                <div id="snmp-telemetry-box" class="card-mini hidden"></div>
+                <div id="diag-results" class="diag-results muted small">Run diagnostics to inspect packet loss, jitter, open PLC/ERP ports (502, 4840, 3389, 80, 443), SNMP CPU/RAM/Ports, or send a Wake-on-LAN packet.</div>
               </div>
 
               <!-- Tab 3: Maintenance Window -->
@@ -549,6 +590,11 @@
                 <div class="form-group"><label>Default Escalation Email (IT Head / Plant Manager)</label><input type="text" id="set-default-esc-email" placeholder="it-head@company.com" /></div>
                 <div class="form-group"><label>LAN Auto Re-Scan (minutes, 0=off)</label><input type="number" id="set-rescan-mins" min="0" max="1440" /></div>
               </div>
+              <div class="form-row">
+                <div class="form-group"><label>Default SNMP Community</label><input type="text" id="set-snmp-comm" placeholder="public" /></div>
+                <div class="form-group"><label>Webhook URL (Slack / MS Teams / Discord)</label><input type="text" id="set-webhook-url" placeholder="https://hooks.slack.com/services/..." /></div>
+              </div>
+              <div class="form-check"><input type="checkbox" id="set-webhook-enabled" /><label for="set-webhook-enabled">Also push outage alerts to Slack / MS Teams / Webhook</label></div>
               <div class="form-check"><input type="checkbox" id="set-auto-lan" /><label for="set-auto-lan">Auto-detect &amp; scan when LAN cable/network is attached</label></div>
               <div class="form-check"><input type="checkbox" id="set-alert-down" /><label for="set-alert-down">Alert when device/router goes offline</label></div>
               <div class="form-check"><input type="checkbox" id="set-alert-slow" /><label for="set-alert-slow">Alert when latency exceeds threshold</label></div>
