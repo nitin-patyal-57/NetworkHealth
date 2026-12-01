@@ -132,6 +132,7 @@ async function init() {
     ['bw_in_kbps', 'REAL DEFAULT 0'],
     ['bw_out_kbps', 'REAL DEFAULT 0'],
     ['snmp_interfaces_json', "TEXT DEFAULT ''"],
+    ['alert_mode', "TEXT DEFAULT 'always'"],
     ['pos_x', 'REAL DEFAULT NULL'],
     ['pos_y', 'REAL DEFAULT NULL']
   ];
@@ -292,7 +293,10 @@ async function init() {
     'auto_rescan_minutes': '5',
     'default_snmp_community': 'public',
     'webhook_enabled': 'false',
-    'webhook_url': ''
+    'webhook_url': '',
+    'shift_start_hour': '9',
+    'shift_end_hour': '19',
+    'suppress_child_alerts': 'true'
   };
   for (const [key, value] of Object.entries(defaultSettings)) {
     const existing = await get('SELECT key FROM settings WHERE key = ?', [key]);

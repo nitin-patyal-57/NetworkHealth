@@ -102,8 +102,9 @@
         <div class="stat-strip">
           <div class="stat-pill"><span class="stat-label">Networks</span><strong id="stat-networks">0</strong></div>
           <div class="stat-pill"><span class="stat-label">Fleet</span><strong id="stat-total">0</strong></div>
-          <div class="stat-pill online"><span class="stat-label">Online</span><strong id="stat-online">0</strong></div>
-          <div class="stat-pill offline"><span class="stat-label">Offline</span><strong id="stat-offline">0</strong></div>
+          <div class="stat-pill online"><span class="stat-label">In Use</span><strong id="stat-online">0</strong></div>
+          <div class="stat-pill offline"><span class="stat-label">Net Down</span><strong id="stat-offline">0</strong></div>
+          <div class="stat-pill"><span class="stat-label">Off / Standby</span><strong id="stat-standby">0</strong></div>
           <div class="stat-pill warning"><span class="stat-label">Critical Down</span><strong id="stat-critical">0</strong></div>
           <div class="stat-pill"><span class="stat-label">Fleet SLA</span><strong id="stat-sla">100%</strong></div>
           <div class="stat-pill warning"><span class="stat-label">Alerts</span><strong id="stat-alerts">0</strong></div>
@@ -242,11 +243,12 @@
             </div>
 
             <div class="map-legend">
-              <span><i class="dot online"></i> Online</span>
+              <span><i class="dot online"></i> In Use</span>
               <span><i class="dot warning"></i> Slow</span>
-              <span><i class="dot offline"></i> Offline</span>
+              <span><i class="dot offline"></i> Network Down</span>
+              <span><i class="dot standby"></i> Powered Off</span>
               <span><i class="dot maint"></i> Maintenance</span>
-              <span>Click [-]/[+] on routers/switches to collapse branches</span>
+              <span>Click [-]/[+] to collapse</span>
             </div>
           </div>
 
@@ -333,6 +335,14 @@
                     <label>Flap Threshold (fails)</label>
                     <input type="number" id="insp-edit-threshold" min="1" max="10" value="2" />
                   </div>
+                </div>
+                <div class="form-group">
+                  <label>Alert Policy (Off vs Network Outage)</label>
+                  <select id="insp-edit-alert-mode">
+                    <option value="always">Always Alert 24x7 (Routers, Switches, Servers, PLCs)</option>
+                    <option value="business_hours">Shift Hours Only (Alert only during work shift)</option>
+                    <option value="presence">Status Only — No Alarm when Powered Off (Employee PCs)</option>
+                  </select>
                 </div>
                 <div class="form-group">
                   <label>HTTP/HTTPS Health URL (optional ERP/Web check)</label>
@@ -465,10 +475,12 @@
             <select id="device-zone-filter" class="select-input"><option value="">All Zones</option></select>
             <select id="device-status-filter" class="select-input">
               <option value="">All Statuses</option>
-              <option value="online">Online</option>
-              <option value="offline">Offline</option>
+              <option value="online">In Use (Online)</option>
+              <option value="offline">Network Down</option>
+              <option value="standby">Powered Off / Standby</option>
               <option value="maintenance">Maintenance</option>
             </select>
+            <button id="devices-silence-btn" class="btn btn-ghost" title="Set non-critical workstations/devices to Status Only so powered-off PCs don't trigger alarms">Silence Off-PCs</button>
             <button id="devices-import-btn" class="btn btn-secondary">Import CSV</button>
             <button id="devices-export-btn" class="btn btn-ghost">Export CSV</button>
             <button id="devices-add-btn" class="btn btn-primary">+ Add Device</button>
@@ -595,6 +607,11 @@
                 <div class="form-group"><label>Default SNMP Community</label><input type="text" id="set-snmp-comm" placeholder="public" /></div>
                 <div class="form-group"><label>Webhook URL (Slack / MS Teams / Discord)</label><input type="text" id="set-webhook-url" placeholder="https://hooks.slack.com/services/..." /></div>
               </div>
+              <div class="form-row">
+                <div class="form-group"><label>Shift Start Hour (0-23)</label><input type="number" id="set-shift-start" min="0" max="23" /></div>
+                <div class="form-group"><label>Shift End Hour (0-23)</label><input type="number" id="set-shift-end" min="0" max="23" /></div>
+              </div>
+              <div class="form-check"><input type="checkbox" id="set-suppress-child" /><label for="set-suppress-child">Suppress child device emails when parent router/switch is down</label></div>
               <div class="form-check"><input type="checkbox" id="set-webhook-enabled" /><label for="set-webhook-enabled">Also push outage alerts to Slack / MS Teams / Webhook</label></div>
               <div class="form-check"><input type="checkbox" id="set-auto-lan" /><label for="set-auto-lan">Auto-detect &amp; scan when LAN cable/network is attached</label></div>
               <div class="form-check"><input type="checkbox" id="set-alert-down" /><label for="set-alert-down">Alert when device/router goes offline</label></div>

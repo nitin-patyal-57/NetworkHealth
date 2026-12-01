@@ -495,6 +495,21 @@ async function handleDeviceTransition(device, { alive, ms, issueReason }, settin
     return { deviceId: device.device_id, status: 'maintenance', ms: alive ? ms : 0 };
   }
 
+function isWithinShiftHours(settings) {
+  const start = parseInt(settings.shift_start_hour ?? '9', 10);
+  const end = parseInt(settings.shift_end_hour ?? '19', 10);
+  const hr = new Date().getHours();
+  if (start <= end) return hr >= start && hr < end;
+  return hr >= start || hr < end;
+}
+
+function shouldAlertForDevice(device, settings) {
+  const mode = device.alert_mode || 'always';
+  if (mode === 'presence') return false;
+  if (mode === 'business_hours') return isWithinShiftHours(settings);
+  return true;
+}
+
   const totalChecks = (device.uptime_checks || 0) + 1;
   const totalSuccess = (device.uptime_success || 0) + (alive ? 1 : 0);
   const prevStatus = device.status;
@@ -594,8 +609,21 @@ async function handleDeviceTransition(device, { alive, ms, issueReason }, settin
   const failures = (device.consecutive_failures || 0) + 1;
   const threshold = Math.max(1, parseInt(device.failure_threshold || '2', 10));
   const confirmedDown = failures >= threshold;
-  const newStatus = confirmedDown ? 'offline' : (prevStatus === 'unknown' ? 'offline' : prevStatus);
-  const downtimeStart = confirmedDown ? (device.downtime_started_at || now) : (device.downtime_started_at || '');
+  const alertAllowed = shouldAlertForDevice(device, settings);
+
+  // Check if upstream router/switch is already offline (root-cause suppression)
+  let parentOffline = false;
+  if (device.parent_device_id && settings.suppress_child_alerts !== 'false') {
+    const parentRow = await get('SELECT status FROM devices WHERE device_id = ?', [device.parent_device_id]);
+    if (parentRow && parentRow.status === 'offline') parentOffline = true;
+  }
+
+  // If device is configured as 'presence' (employee PC/phone) or outside shift hours, mark as 'standby' (Powered Off) instead of outage
+  const downState = alertAllowed ? 'offline' : 'standby';
+  const newStatus = confirmedDown ? downState : (prevStatus === 'unknown' ? downState : prevStatus);
+  const downtimeStart = (confirmedDown && alertAllowed) ? (device.downtime_started_at || now) : (device.downtime_started_at || '');
+  const nextChecks = alertAllowed ? totalChecks : (device.uptime_checks || 0);
+  const nextSuccess = alertAllowed ? totalSuccess : (device.uptime_success || 0);
 
   await run(
     `UPDATE devices SET
@@ -603,10 +631,10 @@ async function handleDeviceTransition(device, { alive, ms, issueReason }, settin
       consecutive_failures=?, downtime_started_at=?,
       uptime_checks=?, uptime_success=?
      WHERE device_id=?`,
-    [newStatus, now, failures, downtimeStart, totalChecks, totalSuccess, device.device_id]
+    [newStatus, now, failures, downtimeStart, nextChecks, nextSuccess, device.device_id]
   );
 
-  if (confirmedDown) {
+  if (confirmedDown && alertAllowed) {
     await run(
       'INSERT INTO device_metrics (device_id, status, response_ms, recorded_at) VALUES (?, ?, ?, ?)',
       [device.device_id, 'offline', 0, now]
@@ -616,7 +644,7 @@ async function handleDeviceTransition(device, { alive, ms, issueReason }, settin
   const updatedDevice = await get('SELECT * FROM devices WHERE device_id = ?', [device.device_id]);
   broadcast('device_update', { device: updatedDevice });
 
-  if (confirmedDown && settings.alert_on_down === 'true') {
+  if (confirmedDown && alertAllowed && !parentOffline && settings.alert_on_down === 'true') {
     const existingDown = await get(
       "SELECT alert_id FROM alerts WHERE device_id = ? AND alert_type = 'device_down' AND status = 'active'",
       [device.device_id]

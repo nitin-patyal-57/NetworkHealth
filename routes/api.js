@@ -68,6 +68,7 @@ router.get('/dashboard', async (req, res) => {
 
     const online = devices.filter(d => d.status === 'online').length;
     const offline = devices.filter(d => d.status === 'offline').length;
+    const standby = devices.filter(d => d.status === 'standby').length;
     const maintenance = devices.filter(d => d.status === 'maintenance').length;
     const slow = devices.filter(d => d.status === 'online' && d.response_ms > slowThreshold).length;
     const criticalDown = devices.filter(d => d.status === 'offline' && d.criticality === 'critical').length;
@@ -161,6 +162,7 @@ router.get('/dashboard', async (req, res) => {
         totalDevices: devices.length,
         onlineDevices: online,
         offlineDevices: offline,
+        standbyDevices: standby,
         maintenanceDevices: maintenance,
         slowDevices: slow,
         criticalDown,
@@ -541,14 +543,14 @@ router.post('/devices', requireOperator, async (req, res) => {
     await run(
       `INSERT INTO devices (
         device_id, network_id, parent_device_id, ip_address, name, hostname, type, zone, criticality,
-        location, mac_address, vendor, http_url, snmp_enabled, snmp_community, status, response_ms, is_monitored, owner_name, alert_email,
+        location, mac_address, vendor, http_url, snmp_enabled, snmp_community, alert_mode, status, response_ms, is_monitored, owner_name, alert_email,
         escalation_email, escalation_minutes, failure_threshold, check_port, notes, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         deviceId, b.network_id || '', b.parent_device_id || '', b.ip_address.trim(), b.name.trim(),
         (b.hostname || '').trim(), b.type || 'device', (b.zone || 'General').trim(), b.criticality || 'normal',
         (b.location || '').trim(), (b.mac_address || '').trim(), vendor, (b.http_url || '').trim(),
-        b.snmp_enabled ? 1 : 0, (b.snmp_community || 'public').trim(),
+        b.snmp_enabled ? 1 : 0, (b.snmp_community || 'public').trim(), b.alert_mode || 'always',
         b.is_monitored === false ? 0 : 1,
         (b.owner_name || '').trim(), (b.alert_email || '').trim(), (b.escalation_email || '').trim(),
         parseInt(b.escalation_minutes || 15, 10) || 15, parseInt(b.failure_threshold || 1, 10) || 1,
@@ -593,6 +595,33 @@ router.put('/devices/positions/batch', requireOperator, async (req, res) => {
   }
 });
 
+// Bulk apply alert policy (e.g. set non-critical employee PCs/devices to 'presence' so powered-off PCs don't trigger alarms)
+router.post('/devices/apply-policy', requireOperator, async (req, res) => {
+  try {
+    const { scope = 'non_critical', alert_mode = 'presence' } = req.body || {};
+    if (!['always', 'business_hours', 'presence'].includes(alert_mode)) {
+      return res.status(400).json({ ok: false, error: { code: 'VALIDATION', message: 'Invalid alert_mode.' } });
+    }
+    if (scope === 'non_critical') {
+      await run(
+        "UPDATE devices SET alert_mode = ? WHERE criticality != 'critical' AND type NOT IN ('router','switch','firewall','server','plc')",
+        [alert_mode]
+      );
+      if (alert_mode === 'presence') {
+        await run(
+          "UPDATE devices SET status = 'standby' WHERE status = 'offline' AND alert_mode = 'presence'"
+        );
+      }
+    } else if (scope === 'all') {
+      await run('UPDATE devices SET alert_mode = ?', [alert_mode]);
+    }
+    await logAudit(req, 'APPLY_ALERT_POLICY', scope, `alert_mode=${alert_mode}`);
+    res.json({ ok: true, message: `Updated alert policy to ${alert_mode} for ${scope}.` });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: { code: 'SERVER_ERROR', message: err.message } });
+  }
+});
+
 // Parallel health check across all 500+ monitored devices
 router.post('/devices/check-all', requireOperator, async (req, res) => {
   try {
@@ -614,7 +643,7 @@ router.put('/devices/:id', requireOperator, async (req, res) => {
     await run(
       `UPDATE devices SET
         ip_address=?, name=?, hostname=?, type=?, zone=?, criticality=?, location=?, mac_address=?, vendor=?,
-        http_url=?, snmp_enabled=?, snmp_community=?,
+        http_url=?, snmp_enabled=?, snmp_community=?, alert_mode=?,
         network_id=?, parent_device_id=?, owner_name=?, alert_email=?, escalation_email=?,
         escalation_minutes=?, failure_threshold=?, check_port=?, is_monitored=?, notes=?,
         pos_x=?, pos_y=?, updated_at=?
@@ -632,6 +661,7 @@ router.put('/devices/:id', requireOperator, async (req, res) => {
         b.http_url !== undefined ? b.http_url.trim() : existing.http_url,
         b.snmp_enabled !== undefined ? (b.snmp_enabled ? 1 : 0) : existing.snmp_enabled,
         b.snmp_community !== undefined ? b.snmp_community.trim() : existing.snmp_community,
+        b.alert_mode !== undefined ? b.alert_mode : (existing.alert_mode || 'always'),
         b.network_id !== undefined ? b.network_id : existing.network_id,
         b.parent_device_id !== undefined ? b.parent_device_id : existing.parent_device_id,
         b.owner_name !== undefined ? b.owner_name.trim() : existing.owner_name,

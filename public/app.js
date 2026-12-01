@@ -230,6 +230,7 @@ async function loadDashboard() {
   document.getElementById('stat-total').textContent = dash.totalDevices;
   document.getElementById('stat-online').textContent = dash.onlineDevices;
   document.getElementById('stat-offline').textContent = dash.offlineDevices;
+  document.getElementById('stat-standby').textContent = dash.standbyDevices || 0;
   document.getElementById('stat-critical').textContent = dash.criticalDown;
   document.getElementById('stat-sla').textContent = `${dash.overallSla}%`;
   document.getElementById('stat-alerts').textContent = dash.activeAlertsCount;
@@ -351,6 +352,9 @@ async function loadSettings() {
   document.getElementById('set-auto-lan').checked = state.settings.auto_discover_lan !== 'false';
   document.getElementById('set-snmp-comm').value = state.settings.default_snmp_community || 'public';
   document.getElementById('set-webhook-url').value = state.settings.webhook_url || '';
+  document.getElementById('set-shift-start').value = state.settings.shift_start_hour ?? '9';
+  document.getElementById('set-shift-end').value = state.settings.shift_end_hour ?? '19';
+  document.getElementById('set-suppress-child').checked = state.settings.suppress_child_alerts !== 'false';
   document.getElementById('set-webhook-enabled').checked = state.settings.webhook_enabled === 'true';
   document.getElementById('set-alert-down').checked = state.settings.alert_on_down === 'true';
   document.getElementById('set-alert-slow').checked = state.settings.alert_on_slow === 'true';
@@ -596,10 +600,10 @@ function renderNetworkMap() {
   devices.forEach(d => {
     const pos = posMap.get(d.device_id);
     const isSlow = d.status === 'online' && d.response_ms > slowMs;
-    const statusClass = d.status === 'maintenance' ? 'status-maintenance' : d.status === 'offline' ? 'status-offline' : isSlow ? 'status-warning' : d.status === 'online' ? 'status-online' : '';
-    const statusColor = d.status === 'maintenance' ? '#a855f7' : d.status === 'offline' ? '#ef4444' : isSlow ? '#f59e0b' : d.status === 'online' ? '#22c55e' : '#94a3b8';
+    const statusClass = d.status === 'maintenance' ? 'status-maintenance' : d.status === 'standby' ? 'status-standby' : d.status === 'offline' ? 'status-offline' : isSlow ? 'status-warning' : d.status === 'online' ? 'status-online' : '';
+    const statusColor = d.status === 'maintenance' ? '#a855f7' : d.status === 'standby' ? '#64748b' : d.status === 'offline' ? '#ef4444' : isSlow ? '#f59e0b' : d.status === 'online' ? '#22c55e' : '#94a3b8';
     const filterAttr = d.status === 'offline' ? 'url(#glow-red)' : d.status === 'online' ? 'url(#glow-green)' : '';
-    const latencyLabel = d.status === 'maintenance' ? 'MAINT' : d.status === 'online' ? `${d.response_ms}ms` : d.status === 'offline' ? 'DOWN' : 'WAIT';
+    const latencyLabel = d.status === 'maintenance' ? 'MAINT' : d.status === 'standby' ? 'OFF' : d.status === 'online' ? `${d.response_ms}ms` : d.status === 'offline' ? 'DOWN' : 'WAIT';
     const kidsCount = childCountMap.get(d.device_id) || 0;
     const isCollapsed = state.collapsedNodes.has(d.device_id);
 
@@ -796,7 +800,7 @@ function populateInspector(dev) {
   const slowMs = parseInt(state.settings.slow_threshold_ms || '350', 10);
   const isSlow = dev.status === 'online' && dev.response_ms > slowMs;
   const pill = document.getElementById('insp-status-badge');
-  pill.textContent = isSlow ? 'slow' : dev.status;
+  pill.textContent = isSlow ? 'slow' : dev.status === 'standby' ? 'powered off' : dev.status === 'online' ? 'in use' : dev.status;
   pill.className = `status-pill ${isSlow ? 'warning' : dev.status}`;
 
   document.getElementById('insp-id').value = dev.device_id;
@@ -815,6 +819,7 @@ function populateInspector(dev) {
   document.getElementById('insp-edit-port').value = dev.check_port || 0;
   document.getElementById('insp-edit-mac').value = dev.mac_address || '';
   document.getElementById('insp-edit-threshold').value = dev.failure_threshold || 2;
+  document.getElementById('insp-edit-alert-mode').value = dev.alert_mode || 'always';
   document.getElementById('insp-edit-http').value = dev.http_url || '';
   document.getElementById('insp-edit-snmp').checked = Boolean(dev.snmp_enabled);
   document.getElementById('insp-edit-snmp-comm').value = dev.snmp_community || 'public';
@@ -857,6 +862,7 @@ document.getElementById('insp-form').onsubmit = async (e) => {
         parent_device_id: document.getElementById('insp-edit-parent').value,
         mac_address: document.getElementById('insp-edit-mac').value,
         failure_threshold: parseInt(document.getElementById('insp-edit-threshold').value || '2', 10),
+        alert_mode: document.getElementById('insp-edit-alert-mode').value,
         http_url: document.getElementById('insp-edit-http').value,
         snmp_enabled: document.getElementById('insp-edit-snmp').checked,
         snmp_community: document.getElementById('insp-edit-snmp-comm').value,
@@ -1101,9 +1107,11 @@ function renderDevicesTable() {
     return;
   }
 
-  tbody.innerHTML = slice.map(d => `
+  tbody.innerHTML = slice.map(d => {
+    const statusLabel = d.status === 'online' ? 'In Use' : d.status === 'standby' ? 'Powered Off' : d.status === 'offline' ? 'Net Down' : d.status;
+    return `
     <tr>
-      <td><span class="status-pill ${d.status}">${escapeHtml(d.status)}</span></td>
+      <td><span class="status-pill ${d.status}">${escapeHtml(statusLabel)}</span></td>
       <td><strong>${escapeHtml(d.name)}</strong><div class="muted small">${escapeHtml(d.zone || 'General')} ${d.location ? `• ${escapeHtml(d.location)}` : ''}</div></td>
       <td class="mono">${escapeHtml(d.ip_address)}${d.check_port > 0 ? `:${d.check_port}` : ''}</td>
       <td><div>${escapeHtml(d.criticality || 'normal')}</div><div class="muted small" style="text-transform:capitalize;">${escapeHtml(d.type)}</div></td>
@@ -1118,12 +1126,23 @@ function renderDevicesTable() {
         <button class="btn btn-ghost btn-sm" onclick="locateAlertDevice('${d.device_id}')">Inspect</button>
       </td>
     </tr>
-  `).join('');
+  `; }).join('');
 }
 
 document.getElementById('device-search').oninput = () => { state.devicePage = 1; renderDevicesTable(); };
 document.getElementById('device-zone-filter').onchange = () => { state.devicePage = 1; renderDevicesTable(); };
 document.getElementById('device-status-filter').onchange = () => { state.devicePage = 1; renderDevicesTable(); };
+document.getElementById('devices-silence-btn').onclick = async () => {
+  if (!confirm('Set all non-critical workstations/devices (not routers, switches, servers, or PLCs) to "Status Only" so powered-off PCs show Powered Off instead of triggering outage alerts?')) return;
+  try {
+    const res = await api('/api/devices/apply-policy', {
+      method: 'POST',
+      body: JSON.stringify({ scope: 'non_critical', alert_mode: 'presence' })
+    });
+    showPopupNotification({ title: 'Policy Applied', message: res.message || 'Non-critical devices set to Status Only.', severity: 'resolved' });
+    await refreshAllData();
+  } catch (err) { alert(err.message); }
+};
 document.getElementById('devices-prev-page').onclick = () => { if (state.devicePage > 1) { state.devicePage--; renderDevicesTable(); } };
 document.getElementById('devices-next-page').onclick = () => { state.devicePage++; renderDevicesTable(); };
 
@@ -1272,6 +1291,9 @@ document.getElementById('monitor-settings-form').onsubmit = async (e) => {
         auto_discover_lan: document.getElementById('set-auto-lan').checked ? 'true' : 'false',
         default_snmp_community: document.getElementById('set-snmp-comm').value,
         webhook_url: document.getElementById('set-webhook-url').value,
+        shift_start_hour: document.getElementById('set-shift-start').value,
+        shift_end_hour: document.getElementById('set-shift-end').value,
+        suppress_child_alerts: document.getElementById('set-suppress-child').checked ? 'true' : 'false',
         webhook_enabled: document.getElementById('set-webhook-enabled').checked ? 'true' : 'false',
         alert_on_down: document.getElementById('set-alert-down').checked ? 'true' : 'false',
         alert_on_slow: document.getElementById('set-alert-slow').checked ? 'true' : 'false',
