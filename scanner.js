@@ -339,6 +339,7 @@ async function saveScanResults(subnet, results, networkId = '', gatewayIp = '', 
       const discoveredPort = r.tcpPort || arpPortMap.get(r.ip) || 0;
       const inferredType = isGateway ? 'router' : (discoveredPort === 9100 ? 'printer' : discoveredPort === 22 ? 'server' : 'device');
       const criticality = isGateway ? 'critical' : 'normal';
+      const defaultAlertMode = (inferredType === 'router' || inferredType === 'server' || inferredType === 'switch') ? 'always' : 'presence';
       const defaultName = isGateway
         ? `Gateway Router (${r.ip})`
         : (hostname ? hostname.split('.')[0] : `Device-${r.ip.split('.').slice(-2).join('-')}`);
@@ -346,12 +347,12 @@ async function saveScanResults(subnet, results, networkId = '', gatewayIp = '', 
       await run(
         `INSERT INTO devices (
           device_id, network_id, parent_device_id, ip_address, name, hostname, type, zone, criticality,
-          mac_address, vendor, check_port, status, response_ms, last_seen, is_monitored, uptime_checks, uptime_success,
+          mac_address, vendor, alert_mode, check_port, status, response_ms, last_seen, is_monitored, uptime_checks, uptime_success,
           created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?, 1, 1, 1, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?, 1, 1, 1, ?, ?)`,
         [
           deviceId, networkId, isGateway ? '' : routerDeviceId, r.ip, defaultName, hostname,
-          inferredType, zone, criticality, mac, vendor, discoveredPort, r.ms, now, now, now
+          inferredType, zone, criticality, mac, vendor, defaultAlertMode, discoveredPort, r.ms, now, now, now
         ]
       );
       if (isGateway) routerDeviceId = deviceId;
@@ -1221,8 +1222,8 @@ async function discoverFromRouterSnmp(routerIp, community = 'public', { autoScan
       await run(
         `INSERT INTO devices (
           device_id, network_id, parent_device_id, ip_address, name, type, zone,
-          mac_address, vendor, status, is_monitored, created_at, updated_at
-        ) VALUES (?, '', ?, ?, ?, 'device', 'Router LAN', ?, ?, 'online', 1, ?, ?)`,
+          mac_address, vendor, alert_mode, status, is_monitored, created_at, updated_at
+        ) VALUES (?, '', ?, ?, ?, 'device', 'Router LAN', ?, ?, 'presence', 'online', 1, ?, ?)`,
         [deviceId, routerId, entry.ip, `Device-${entry.ip.split('.').slice(-2).join('-')}`, entry.mac, vendor, now, now]
       );
       devicesImported++;

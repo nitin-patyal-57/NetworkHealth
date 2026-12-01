@@ -611,7 +611,9 @@ router.post('/devices/apply-policy', requireOperator, async (req, res) => {
       );
       if (alert_mode === 'presence') {
         await run(
-          "UPDATE devices SET status = 'standby' WHERE status = 'offline' AND alert_mode = 'presence'"
+          `UPDATE devices SET status = 'standby'
+           WHERE status = 'offline' AND alert_mode = 'presence'
+             AND (parent_device_id = '' OR parent_device_id IS NULL OR parent_device_id NOT IN (SELECT device_id FROM devices WHERE status = 'offline'))`
         );
       }
     } else if (scope === 'all') {
