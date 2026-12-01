@@ -68,11 +68,11 @@ router.get('/dashboard', async (req, res) => {
     const slowThreshold = parseInt(settings.slow_threshold_ms || '350', 10);
 
     const online = devices.filter(d => d.status === 'online').length;
+    const netDown = devices.filter(d => d.status === 'net_down').length;
     const offline = devices.filter(d => d.status === 'offline').length;
-    const standby = devices.filter(d => d.status === 'standby').length;
     const maintenance = devices.filter(d => d.status === 'maintenance').length;
     const slow = devices.filter(d => d.status === 'online' && d.response_ms > slowThreshold).length;
-    const criticalDown = devices.filter(d => d.status === 'offline' && d.criticality === 'critical').length;
+    const criticalDown = devices.filter(d => d.status === 'net_down' && d.criticality === 'critical').length;
 
     const totalChecks = devices.reduce((acc, d) => acc + (d.uptime_checks || 0), 0);
     const totalSuccess = devices.reduce((acc, d) => acc + (d.uptime_success || 0), 0);
@@ -116,7 +116,7 @@ router.get('/dashboard', async (req, res) => {
     for (const d of devices) {
       const z = d.zone || 'General';
       if (!zoneMap.has(z)) {
-        zoneMap.set(z, { zone: z, total: 0, online: 0, offline: 0, slow: 0, maintenance: 0, criticalDown: 0, latencySum: 0, latencyCount: 0, checks: 0, success: 0 });
+        zoneMap.set(z, { zone: z, total: 0, online: 0, netDown: 0, offline: 0, slow: 0, maintenance: 0, criticalDown: 0, latencySum: 0, latencyCount: 0, checks: 0, success: 0 });
       }
       const g = zoneMap.get(z);
       g.total++;
@@ -125,9 +125,11 @@ router.get('/dashboard', async (req, res) => {
         g.latencySum += d.response_ms || 0;
         g.latencyCount++;
         if (d.response_ms > slowThreshold) g.slow++;
+      } else if (d.status === 'net_down') {
+        g.netDown++;
+        if (d.criticality === 'critical') g.criticalDown++;
       } else if (d.status === 'offline') {
         g.offline++;
-        if (d.criticality === 'critical') g.criticalDown++;
       } else if (d.status === 'maintenance') {
         g.maintenance++;
       }
@@ -139,6 +141,7 @@ router.get('/dashboard', async (req, res) => {
       zone: g.zone,
       total: g.total,
       online: g.online,
+      netDown: g.netDown,
       offline: g.offline,
       slow: g.slow,
       maintenance: g.maintenance,
@@ -163,8 +166,8 @@ router.get('/dashboard', async (req, res) => {
         totalNetworks: networks.length,
         totalDevices: devices.length,
         onlineDevices: online,
+        netDownDevices: netDown,
         offlineDevices: offline,
-        standbyDevices: standby,
         maintenanceDevices: maintenance,
         slowDevices: slow,
         criticalDown,
@@ -225,6 +228,7 @@ router.get('/networks', async (req, res) => {
       SELECT n.*,
         (SELECT COUNT(*) FROM devices d WHERE d.network_id = n.network_id) AS device_count,
         (SELECT COUNT(*) FROM devices d WHERE d.network_id = n.network_id AND d.status = 'online') AS online_count,
+        (SELECT COUNT(*) FROM devices d WHERE d.network_id = n.network_id AND d.status = 'net_down') AS net_down_count,
         (SELECT COUNT(*) FROM devices d WHERE d.network_id = n.network_id AND d.status = 'offline') AS offline_count
       FROM networks n
       ORDER BY n.created_at DESC
@@ -611,9 +615,9 @@ router.post('/devices/apply-policy', requireOperator, async (req, res) => {
       );
       if (alert_mode === 'presence') {
         await run(
-          `UPDATE devices SET status = 'standby'
-           WHERE status = 'offline' AND alert_mode = 'presence'
-             AND (parent_device_id = '' OR parent_device_id IS NULL OR parent_device_id NOT IN (SELECT device_id FROM devices WHERE status = 'offline'))`
+          `UPDATE devices SET status = 'offline'
+           WHERE status = 'net_down' AND alert_mode = 'presence'
+             AND (parent_device_id = '' OR parent_device_id IS NULL OR parent_device_id NOT IN (SELECT device_id FROM devices WHERE status = 'net_down'))`
         );
       }
     } else if (scope === 'all') {

@@ -107,8 +107,8 @@
           <div class="stat-pill"><span class="stat-label">Networks</span><strong id="stat-networks">0</strong></div>
           <div class="stat-pill"><span class="stat-label">Fleet</span><strong id="stat-total">0</strong></div>
           <div class="stat-pill online"><span class="stat-label">Online</span><strong id="stat-online">0</strong></div>
-          <div class="stat-pill offline"><span class="stat-label">Network Down</span><strong id="stat-offline">0</strong></div>
-          <div class="stat-pill"><span class="stat-label">Offline</span><strong id="stat-standby">0</strong></div>
+          <div class="stat-pill net-down"><span class="stat-label">Network Down</span><strong id="stat-net-down">0</strong></div>
+          <div class="stat-pill"><span class="stat-label">Offline</span><strong id="stat-offline">0</strong></div>
           <div class="stat-pill warning"><span class="stat-label">Critical Down</span><strong id="stat-critical">0</strong></div>
           <div class="stat-pill"><span class="stat-label">Fleet SLA</span><strong id="stat-sla">100%</strong></div>
           <div class="stat-pill warning"><span class="stat-label">Alerts</span><strong id="stat-alerts">0</strong></div>
@@ -273,8 +273,8 @@
             <div class="map-legend">
               <span><i class="dot online"></i> Online</span>
               <span><i class="dot warning"></i> High Ping</span>
-              <span><i class="dot offline"></i> Network Down / Ping Problem</span>
-              <span><i class="dot standby"></i> Offline (Device Off)</span>
+              <span><i class="dot net-down"></i> Network Down / Ping Problem</span>
+              <span><i class="dot offline"></i> Offline (Device Off)</span>
               <span><i class="dot maint"></i> Maintenance</span>
               <span>Click [-]/[+] to collapse</span>
             </div>
@@ -504,8 +504,8 @@
             <select id="device-status-filter" class="select-input">
               <option value="">All Statuses</option>
               <option value="online">Online</option>
-              <option value="offline">Network Down / Ping Problem</option>
-              <option value="standby">Offline (Device Off)</option>
+              <option value="net_down">Network Down / Ping Problem</option>
+              <option value="offline">Offline (Device Off)</option>
               <option value="maintenance">Maintenance</option>
             </select>
             <button id="devices-silence-btn" class="btn btn-ghost" title="Set non-critical workstations/devices to Status Only so powered-off PCs don't trigger alarms">Silence Off-PCs</button>

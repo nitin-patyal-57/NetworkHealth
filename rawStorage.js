@@ -44,8 +44,8 @@ function saveRawBatch({ batchIndex, totalBatches, totalMonitored, offsetStart, d
   }
 
   const onlineCount = devices.filter(d => d.status === 'online').length;
+  const netDownCount = devices.filter(d => d.status === 'net_down').length;
   const offlineCount = devices.filter(d => d.status === 'offline').length;
-  const standbyCount = devices.filter(d => d.status === 'standby').length;
   const latVals = devices.filter(d => d.status === 'online' && d.response_ms > 0).map(d => d.response_ms);
   const avgLatencyMs = latVals.length ? Math.round(latVals.reduce((a, b) => a + b, 0) / latVals.length) : 0;
 
@@ -57,7 +57,7 @@ function saveRawBatch({ batchIndex, totalBatches, totalMonitored, offsetStart, d
     offsetStart,
     batchDeviceCount: devices.length,
     totalMonitoredDevices: totalMonitored,
-    summary: { onlineCount, offlineCount, standbyCount, avgLatencyMs },
+    summary: { onlineCount, netDownCount, offlineCount, avgLatencyMs },
     devices
   };
 
@@ -176,8 +176,8 @@ function analyzePerformance({ date = '', days = 1, slowThresholdMs = 350 } = {})
             alert_email: item.alert_email || '',
             samples: 0,
             onlineCount: 0,
-            downCount: 0,
-            standbyCount: 0,
+            netDownCount: 0,
+            offlineCount: 0,
             slowCount: 0,
             flapCount: 0,
             latencySum: 0,
@@ -198,8 +198,13 @@ function analyzePerformance({ date = '', days = 1, slowThresholdMs = 350 } = {})
         agg.samples++;
         agg.lastCheckedAt = recAt;
 
-        const st = item.status || (item.alive ? 'online' : 'offline');
-        if (agg.lastStatus !== null && agg.lastStatus !== st && (agg.lastStatus === 'offline' || st === 'offline')) {
+        const isV2File = parsed.summary && parsed.summary.netDownCount !== undefined;
+        let st = item.status || (item.alive ? 'online' : 'net_down');
+        if (!isV2File) {
+          if (st === 'offline') st = 'net_down';
+          else if (st === 'standby') st = 'offline';
+        }
+        if (agg.lastStatus !== null && agg.lastStatus !== st && (agg.lastStatus === 'net_down' || st === 'net_down')) {
           agg.flapCount++;
         }
         agg.lastStatus = st;
@@ -212,10 +217,10 @@ function analyzePerformance({ date = '', days = 1, slowThresholdMs = 350 } = {})
             if (item.response_ms > agg.maxMs) agg.maxMs = item.response_ms;
             if (item.response_ms > slowThresholdMs) agg.slowCount++;
           }
-        } else if (st === 'standby') {
-          agg.standbyCount++;
         } else if (st === 'offline') {
-          agg.downCount++;
+          agg.offlineCount++;
+        } else if (st === 'net_down') {
+          agg.netDownCount++;
           if (item.issue_reason) agg.lastIssue = item.issue_reason;
         }
       }
@@ -223,29 +228,29 @@ function analyzePerformance({ date = '', days = 1, slowThresholdMs = 350 } = {})
   }
 
   const devices = Array.from(perDevice.values()).map(d => {
-    const activeSamples = Math.max(1, d.samples - d.standbyCount);
-    const availabilityPct = d.samples === d.standbyCount
+    const activeSamples = Math.max(1, d.samples - d.offlineCount);
+    const availabilityPct = d.samples === d.offlineCount
       ? 100
       : Number(((d.onlineCount / activeSamples) * 100).toFixed(1));
     const avgMs = d.latencySamples ? Math.round(d.latencySum / d.latencySamples) : 0;
-    const failureRatePct = Number(((d.downCount / activeSamples) * 100).toFixed(1));
+    const failureRatePct = Number(((d.netDownCount / activeSamples) * 100).toFixed(1));
     const slowRatePct = d.onlineCount ? Number(((d.slowCount / d.onlineCount) * 100).toFixed(1)) : 0;
 
     // Problem score (0 = healthy, 100 = severe chronic failure)
     const critWeight = d.criticality === 'critical' ? 15 : 0;
     const rawScore = Math.round(
-      Math.min(100, failureRatePct * 0.8 + d.flapCount * 8 + slowRatePct * 0.25 + (d.downCount > 0 ? critWeight : 0))
+      Math.min(100, failureRatePct * 0.8 + d.flapCount * 8 + slowRatePct * 0.25 + (d.netDownCount > 0 ? critWeight : 0))
     );
 
     let healthGrade = 'HEALTHY';
     let recommendation = 'Operating normally.';
-    if (d.downCount >= 3 && failureRatePct >= 40) {
+    if (d.netDownCount >= 3 && failureRatePct >= 40) {
       healthGrade = 'NEEDS_FIX';
-      recommendation = `Continuous network/ping problem (${d.downCount}/${activeSamples} failed checks: ${d.lastIssue || 'ping unreachable'}). Inspect cable, switch port, or network interface.`;
-    } else if (d.downCount > 0 || d.flapCount >= 2 || slowRatePct >= 40) {
+      recommendation = `Continuous network/ping problem (${d.netDownCount}/${activeSamples} failed checks: ${d.lastIssue || 'ping unreachable'}). Inspect cable, switch port, or network interface.`;
+    } else if (d.netDownCount > 0 || d.flapCount >= 2 || slowRatePct >= 40) {
       healthGrade = 'UNSTABLE';
       const reasons = [];
-      if (d.downCount > 0) reasons.push(`${d.downCount} network/ping drop(s)`);
+      if (d.netDownCount > 0) reasons.push(`${d.netDownCount} network/ping drop(s)`);
       if (d.flapCount >= 2) reasons.push(`${d.flapCount} flap(s)`);
       if (slowRatePct >= 40) reasons.push(`high latency (avg ${avgMs}ms)`);
       recommendation = `Intermittent network/ping problem (${reasons.join(', ')}). Check Wi-Fi signal, switch port, or duplex/load.`;
@@ -262,8 +267,8 @@ function analyzePerformance({ date = '', days = 1, slowThresholdMs = 350 } = {})
       alert_email: d.alert_email,
       samples: d.samples,
       onlineCount: d.onlineCount,
-      downCount: d.downCount,
-      standbyCount: d.standbyCount,
+      netDownCount: d.netDownCount,
+      offlineCount: d.offlineCount,
       slowCount: d.slowCount,
       flapCount: d.flapCount,
       availabilityPct,
@@ -276,7 +281,7 @@ function analyzePerformance({ date = '', days = 1, slowThresholdMs = 350 } = {})
       recommendation,
       lastCheckedAt: d.lastCheckedAt
     };
-  }).sort((a, b) => b.problemScore - a.problemScore || b.downCount - a.downCount || b.avgMs - a.avgMs);
+  }).sort((a, b) => b.problemScore - a.problemScore || b.netDownCount - a.netDownCount || b.avgMs - a.avgMs);
 
   const needsFixCount = devices.filter(d => d.healthGrade === 'NEEDS_FIX').length;
   const unstableCount = devices.filter(d => d.healthGrade === 'UNSTABLE').length;

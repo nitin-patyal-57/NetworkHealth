@@ -137,7 +137,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--primary); }
 .stat-pill .stat-label { font-size: 10.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
 .stat-pill strong { font-size: 14px; }
 .stat-pill.online strong { color: var(--online); }
-.stat-pill.offline strong { color: var(--offline); }
+.stat-pill.net-down strong, .stat-pill.offline strong { color: var(--offline); }
 .stat-pill.warning strong { color: var(--warning); }
 .topbar-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
 
@@ -203,7 +203,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--primary); }
 .zone-card h4 { margin: 0; font-size: 15.5px; }
 .zone-bar { height: 7px; background: #0f172a; border-radius: 999px; overflow: hidden; display: flex; }
 .zone-bar-online { background: var(--online); }
-.zone-bar-offline { background: var(--offline); }
+.zone-bar-net-down, .zone-bar-offline { background: var(--offline); }
 .zone-bar-maint { background: var(--maint); }
 .zone-metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; font-size: 12px; }
 .zone-metrics div span { display: block; font-size: 10.5px; color: var(--muted); }
@@ -229,13 +229,13 @@ input:focus, select:focus, textarea:focus { border-color: var(--primary); }
 .map-node.selected rect.node-card { stroke: #60a5fa; stroke-width: 2.5; }
 .map-node.status-online rect.node-card { stroke: rgba(34, 197, 94, 0.45); }
 .map-node.status-warning rect.node-card { stroke: rgba(245, 158, 11, 0.78); }
-.map-node.status-offline rect.node-card { stroke: rgba(239, 68, 68, 0.72); stroke-width: 1.7; }
-.map-node.status-standby rect.node-card { stroke: #475569; opacity: 0.75; }
+.map-node.status-net_down rect.node-card { stroke: rgba(239, 68, 68, 0.72); stroke-width: 1.7; }
+.map-node.status-offline rect.node-card { stroke: #475569; opacity: 0.76; }
 .map-node.status-maintenance rect.node-card { stroke: rgba(168, 85, 247, 0.78); stroke-dasharray: 4 2; }
 
 .map-link { fill: none; stroke: #334155; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 .map-link.online { stroke: rgba(56, 189, 248, 0.48); }
-.map-link.offline { stroke: rgba(239, 68, 68, 0.68); }
+.map-link.net-down { stroke: rgba(239, 68, 68, 0.68); }
 .map-link.trunk { stroke-width: 2.2; }
 
 .map-empty-state {
@@ -253,8 +253,8 @@ input:focus, select:focus, textarea:focus { border-color: var(--primary); }
 .map-legend i.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; }
 .map-legend i.dot.online { background: var(--online); }
 .map-legend i.dot.warning { background: var(--warning); }
-.map-legend i.dot.offline { background: var(--offline); }
-.map-legend i.dot.standby { background: #64748b; }
+.map-legend i.dot.net-down { background: var(--offline); }
+.map-legend i.dot.offline { background: #64748b; }
 .map-legend i.dot.maint { background: var(--maint); }
 
 /* Inspector Drawer */
@@ -283,8 +283,8 @@ input:focus, select:focus, textarea:focus { border-color: var(--primary); }
   font-size: 11px; font-weight: 700; text-transform: uppercase;
 }
 .status-pill.online { background: rgba(34, 197, 94, 0.16); color: #4ade80; }
-.status-pill.offline { background: rgba(239, 68, 68, 0.18); color: #f87171; }
-.status-pill.standby { background: rgba(100, 116, 139, 0.22); color: #cbd5e1; }
+.status-pill.net_down, .status-pill.net-down { background: rgba(239, 68, 68, 0.18); color: #f87171; }
+.status-pill.offline { background: rgba(100, 116, 139, 0.22); color: #cbd5e1; }
 .status-pill.warning { background: rgba(245, 158, 11, 0.18); color: #fbbf24; }
 .status-pill.maintenance { background: rgba(168, 85, 247, 0.18); color: #d8b4fe; }
 .status-pill.unknown { background: rgba(148, 163, 184, 0.18); color: #cbd5e1; }

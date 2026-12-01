@@ -309,6 +309,30 @@ async function init() {
     }
   }
 
+  // One-time v2 status enum migration:
+  //   'net_down' = Network Down / Ping Problem (formerly 'offline')
+  //   'offline'  = Device Offline / Powered Off (formerly 'standby')
+  const v2Migrated = await get("SELECT value FROM settings WHERE key = 'status_enum_v2_migrated'");
+  if (!v2Migrated) {
+    await run("UPDATE devices SET status = 'net_down' WHERE status = 'offline'");
+    await run("UPDATE devices SET status = 'offline' WHERE status = 'standby'");
+    await run("UPDATE device_metrics SET status = 'net_down' WHERE status = 'offline'");
+    await run("UPDATE device_metrics SET status = 'offline' WHERE status = 'standby'");
+    // Set unconfigured auto-discovered endpoints to presence mode so off PCs under an online router show as 'offline'
+    await run(
+      `UPDATE devices SET alert_mode = 'presence'
+       WHERE criticality != 'critical'
+         AND type NOT IN ('router', 'switch', 'firewall', 'server', 'plc')
+         AND owner_name = '' AND alert_email = '' AND alert_mode = 'always'`
+    );
+    await run(
+      `UPDATE devices SET status = 'offline'
+       WHERE status = 'net_down' AND alert_mode = 'presence'
+         AND (parent_device_id = '' OR parent_device_id IS NULL OR parent_device_id NOT IN (SELECT device_id FROM devices WHERE status = 'net_down'))`
+    );
+    await run("INSERT INTO settings (key, value) VALUES ('status_enum_v2_migrated', 'true') ON CONFLICT(key) DO UPDATE SET value = 'true'");
+  }
+
   console.log('Enterprise database initialized (WAL mode active).');
 }
 

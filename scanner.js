@@ -555,7 +555,7 @@ async function handleDeviceTransition(device, { alive, ms, issueReason }, settin
     broadcast('device_update', { device: updatedDevice });
 
     // Recover active down alert
-    if (prevStatus === 'offline') {
+    if (prevStatus === 'net_down') {
       const activeDown = await all(
         "SELECT alert_id FROM alerts WHERE device_id = ? AND alert_type = 'device_down' AND status = 'active'",
         [device.device_id]
@@ -634,17 +634,18 @@ async function handleDeviceTransition(device, { alive, ms, issueReason }, settin
   const confirmedDown = failures >= threshold;
   const alertAllowed = shouldAlertForDevice(device, settings);
 
-  // Check if upstream router/switch is already offline (root-cause suppression)
+  // Check if upstream router/switch already has Network Down (root-cause suppression)
   let parentOffline = false;
   if (device.parent_device_id && settings.suppress_child_alerts !== 'false') {
     const parentRow = await get('SELECT status FROM devices WHERE device_id = ?', [device.parent_device_id]);
-    if (parentRow && parentRow.status === 'offline') parentOffline = true;
+    if (parentRow && parentRow.status === 'net_down') parentOffline = true;
   }
 
-  // If upstream parent router/switch is down OR subnet network outage is detected -> Network Down ('offline')
-  // Otherwise non-critical 'presence' / out-of-shift PCs that stopped replying -> Device Offline ('standby')
+  // Canonical states:
+  //   'net_down' = Network Down / Ping Problem (infra/parent outage/subnet outage)
+  //   'offline'  = Device Offline / Powered Off (non-critical presence endpoint off while router is UP)
   const isNetworkDown = alertAllowed || parentOffline || forceNetworkDown;
-  const downState = isNetworkDown ? 'offline' : 'standby';
+  const downState = isNetworkDown ? 'net_down' : 'offline';
   const newStatus = confirmedDown ? downState : (prevStatus === 'unknown' ? downState : prevStatus);
   const downtimeStart = (confirmedDown && alertAllowed) ? (device.downtime_started_at || now) : (device.downtime_started_at || '');
   const nextChecks = (alertAllowed && !parentOffline) ? totalChecks : (device.uptime_checks || 0);
@@ -662,7 +663,7 @@ async function handleDeviceTransition(device, { alive, ms, issueReason }, settin
   if (confirmedDown && alertAllowed) {
     await run(
       'INSERT INTO device_metrics (device_id, status, response_ms, recorded_at) VALUES (?, ?, ?, ?)',
-      [device.device_id, 'offline', 0, now]
+      [device.device_id, 'net_down', 0, now]
     );
   }
 
@@ -874,9 +875,9 @@ async function runMonitoringSweep({ fullSweep = false } = {}) {
       const dev = res.updatedDevice || d;
       const stateLabel = res.status === 'online'
         ? 'Online'
-        : res.status === 'standby'
+        : res.status === 'offline'
           ? 'Offline'
-          : res.status === 'offline'
+          : res.status === 'net_down'
             ? 'Network Down / Ping Problem'
             : res.status;
       rawRecords[idx] = {

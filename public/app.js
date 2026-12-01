@@ -272,8 +272,8 @@ async function loadDashboard() {
   document.getElementById('stat-networks').textContent = dash.totalNetworks;
   document.getElementById('stat-total').textContent = dash.totalDevices;
   document.getElementById('stat-online').textContent = dash.onlineDevices;
-  document.getElementById('stat-offline').textContent = dash.offlineDevices;
-  document.getElementById('stat-standby').textContent = dash.standbyDevices || 0;
+  document.getElementById('stat-net-down').textContent = dash.netDownDevices || 0;
+  document.getElementById('stat-offline').textContent = dash.offlineDevices || 0;
   document.getElementById('stat-critical').textContent = dash.criticalDown;
   document.getElementById('stat-sla').textContent = `${dash.overallSla}%`;
   document.getElementById('stat-alerts').textContent = dash.activeAlertsCount;
@@ -467,17 +467,17 @@ function renderZones(zones, activeAlerts) {
   } else {
     grid.innerHTML = zones.map(z => {
       const pOn = z.total ? (z.online / z.total) * 100 : 0;
-      const pOff = z.total ? (z.offline / z.total) * 100 : 0;
+      const pNetDown = z.total ? ((z.netDown || 0) / z.total) * 100 : 0;
       const pMaint = z.total ? (z.maintenance / z.total) * 100 : 0;
       return `
-        <div class="zone-card ${z.offline > 0 ? 'has-outage' : ''}">
+        <div class="zone-card ${(z.netDown || 0) > 0 ? 'has-outage' : ''}">
           <div class="zone-card-top">
             <h4>${escapeHtml(z.zone)}</h4>
-            <span class="status-pill ${z.offline > 0 ? 'offline' : 'online'}">${z.offline > 0 ? `${z.offline} NET DOWN` : 'HEALTHY'}</span>
+            <span class="status-pill ${(z.netDown || 0) > 0 ? 'net-down' : 'online'}">${(z.netDown || 0) > 0 ? `${z.netDown} NET DOWN` : 'HEALTHY'}</span>
           </div>
           <div class="zone-bar">
             <div class="zone-bar-online" style="width:${pOn}%"></div>
-            <div class="zone-bar-offline" style="width:${pOff}%"></div>
+            <div class="zone-bar-net-down" style="width:${pNetDown}%"></div>
             <div class="zone-bar-maint" style="width:${pMaint}%"></div>
           </div>
           <div class="zone-metrics">
@@ -501,10 +501,10 @@ function renderZones(zones, activeAlerts) {
   } else {
     tbody.innerHTML = activeAlerts.slice(0, 25).map(a => `
       <tr>
-        <td><span class="status-pill ${a.severity === 'critical' ? 'offline' : 'warning'}">${escapeHtml(a.severity)}</span></td>
+        <td><span class="status-pill ${a.severity === 'critical' ? 'net-down' : 'warning'}">${escapeHtml(a.severity)}</span></td>
         <td><strong>${escapeHtml(a.zone || 'General')}</strong></td>
         <td><strong>${escapeHtml(a.device_name || '')}</strong><div class="mono small muted">${escapeHtml(a.ip_address || '')}</div></td>
-        <td>${escapeHtml(a.message)} ${a.impacted_count > 0 ? `<span class="status-pill offline">${a.impacted_count} downstream</span>` : ''}</td>
+        <td>${escapeHtml(a.message)} ${a.impacted_count > 0 ? `<span class="status-pill net-down">${a.impacted_count} downstream</span>` : ''}</td>
         <td>${a.email_sent ? `<span style="color:#4ade80">Sent: ${escapeHtml(a.email_to)}</span>` : `<span class="muted small">${escapeHtml(a.email_error || 'Pending')}</span>`}</td>
         <td>
           <button class="btn btn-secondary btn-sm" onclick="locateAlertDevice('${a.device_id}')">Inspect</button>
@@ -552,7 +552,7 @@ function getFilteredMapDevices() {
     if (netF && d.network_id !== netF) return false;
     if (zoneF && (d.zone || 'General') !== zoneF) return false;
     if (critF === 'critical' && d.criticality !== 'critical') return false;
-    if (critF === 'issues' && !(d.status === 'offline' || (d.status === 'online' && d.response_ms > slowMs))) return false;
+    if (critF === 'issues' && !(d.status === 'net_down' || (d.status === 'online' && d.response_ms > slowMs))) return false;
     return true;
   });
 
@@ -786,7 +786,7 @@ function renderNetworkMap() {
     const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     path.setAttribute('d', dAttr);
     path.setAttribute('class', cls);
-    if (arrow) path.setAttribute('marker-end', cls.includes('offline') ? 'url(#flow-arrow-down)' : 'url(#flow-arrow)');
+    if (arrow) path.setAttribute('marker-end', cls.includes('net-down') ? 'url(#flow-arrow-down)' : 'url(#flow-arrow)');
     linksLayer.appendChild(path);
   };
 
@@ -816,17 +816,17 @@ function renderNetworkMap() {
       const xs = row.items.map(k => posMap.get(k.device_id).x + nodeW / 2);
       const minX = Math.min(px, ...xs);
       const maxX = Math.max(px, ...xs);
-      const parentDown = parentDev?.status === 'offline';
+      const parentDown = parentDev?.status === 'net_down';
 
-      appendLinkPath(`M ${px} ${py} L ${px} ${railY}`, `map-link trunk ${parentDown ? 'offline' : 'online'}`, false);
+      appendLinkPath(`M ${px} ${py} L ${px} ${railY}`, `map-link trunk ${parentDown ? 'net-down' : 'online'}`, false);
       if (maxX > minX) {
-        appendLinkPath(`M ${minX} ${railY} L ${maxX} ${railY}`, `map-link ${parentDown ? 'offline' : 'online'}`, false);
+        appendLinkPath(`M ${minX} ${railY} L ${maxX} ${railY}`, `map-link ${parentDown ? 'net-down' : 'online'}`, false);
       }
       for (const k of row.items) {
         const p2 = posMap.get(k.device_id);
         const kx = p2.x + nodeW / 2;
-        const isDown = k.status === 'offline' || parentDown;
-        appendLinkPath(`M ${kx} ${railY} L ${kx} ${p2.y - 2}`, `map-link ${isDown ? 'offline' : 'online'}`, true);
+        const isDown = k.status === 'net_down' || parentDown;
+        appendLinkPath(`M ${kx} ${railY} L ${kx} ${p2.y - 2}`, `map-link ${isDown ? 'net-down' : 'online'}`, true);
       }
     } else {
       // Multi-row cluster: choose a vertical spine X that never overlaps any child card
@@ -842,13 +842,13 @@ function renderNetworkMap() {
 
       const firstRailY = Math.min(py + 22, rows[0].y - 26);
       const lastRailY = rows[rows.length - 1].y - 26;
-      const parentDown = parentDev?.status === 'offline';
+      const parentDown = parentDev?.status === 'net_down';
 
       // Vertical backbone trunk from parent down the clear spine lane
       const trunkPath = spineX === px
         ? `M ${px} ${py} L ${px} ${lastRailY}`
         : `M ${px} ${py} L ${px} ${firstRailY} L ${spineX} ${firstRailY} L ${spineX} ${lastRailY}`;
-      appendLinkPath(trunkPath, `map-link trunk ${parentDown ? 'offline' : 'online'}`, false);
+      appendLinkPath(trunkPath, `map-link trunk ${parentDown ? 'net-down' : 'online'}`, false);
 
       // Horizontal distribution rails above each row + short clean drops into card tops
       for (const row of rows) {
@@ -856,13 +856,13 @@ function renderNetworkMap() {
         const rowXs = row.items.map(k => posMap.get(k.device_id).x + nodeW / 2);
         const rowMinX = Math.min(spineX, ...rowXs);
         const rowMaxX = Math.max(spineX, ...rowXs);
-        appendLinkPath(`M ${rowMinX} ${railY} L ${rowMaxX} ${railY}`, `map-link ${parentDown ? 'offline' : 'online'}`, false);
+        appendLinkPath(`M ${rowMinX} ${railY} L ${rowMaxX} ${railY}`, `map-link ${parentDown ? 'net-down' : 'online'}`, false);
 
         for (const k of row.items) {
           const p2 = posMap.get(k.device_id);
           const kx = p2.x + nodeW / 2;
-          const isDown = k.status === 'offline' || parentDown;
-          appendLinkPath(`M ${kx} ${railY} L ${kx} ${p2.y - 2}`, `map-link ${isDown ? 'offline' : 'online'}`, true);
+          const isDown = k.status === 'net_down' || parentDown;
+          appendLinkPath(`M ${kx} ${railY} L ${kx} ${p2.y - 2}`, `map-link ${isDown ? 'net-down' : 'online'}`, true);
         }
       }
     }
@@ -871,10 +871,10 @@ function renderNetworkMap() {
   devices.forEach(d => {
     const pos = posMap.get(d.device_id);
     const isSlow = d.status === 'online' && d.response_ms > slowMs;
-    const statusClass = d.status === 'maintenance' ? 'status-maintenance' : d.status === 'standby' ? 'status-standby' : d.status === 'offline' ? 'status-offline' : isSlow ? 'status-warning' : d.status === 'online' ? 'status-online' : '';
-    const statusColor = d.status === 'maintenance' ? '#c084fc' : d.status === 'standby' ? '#94a3b8' : d.status === 'offline' ? '#f87171' : isSlow ? '#fbbf24' : d.status === 'online' ? '#4ade80' : '#94a3b8';
-    const badgeBg = d.status === 'maintenance' ? 'rgba(168,85,247,0.16)' : d.status === 'standby' ? 'rgba(100,116,139,0.2)' : d.status === 'offline' ? 'rgba(239,68,68,0.16)' : isSlow ? 'rgba(245,158,11,0.16)' : d.status === 'online' ? 'rgba(34,197,94,0.14)' : 'rgba(148,163,184,0.14)';
-    const latencyLabel = d.status === 'maintenance' ? 'MAINT' : d.status === 'standby' ? 'OFFLINE' : d.status === 'offline' ? 'NET DOWN' : isSlow ? `${d.response_ms}ms` : d.status === 'online' ? `${d.response_ms}ms` : 'WAIT';
+    const statusClass = d.status === 'maintenance' ? 'status-maintenance' : d.status === 'offline' ? 'status-offline' : d.status === 'net_down' ? 'status-net_down' : isSlow ? 'status-warning' : d.status === 'online' ? 'status-online' : '';
+    const statusColor = d.status === 'maintenance' ? '#c084fc' : d.status === 'offline' ? '#94a3b8' : d.status === 'net_down' ? '#f87171' : isSlow ? '#fbbf24' : d.status === 'online' ? '#4ade80' : '#94a3b8';
+    const badgeBg = d.status === 'maintenance' ? 'rgba(168,85,247,0.16)' : d.status === 'offline' ? 'rgba(100,116,139,0.2)' : d.status === 'net_down' ? 'rgba(239,68,68,0.16)' : isSlow ? 'rgba(245,158,11,0.16)' : d.status === 'online' ? 'rgba(34,197,94,0.14)' : 'rgba(148,163,184,0.14)';
+    const latencyLabel = d.status === 'maintenance' ? 'MAINT' : d.status === 'offline' ? 'OFFLINE' : d.status === 'net_down' ? 'NET DOWN' : isSlow ? `${d.response_ms}ms` : d.status === 'online' ? `${d.response_ms}ms` : 'WAIT';
     const kidsCount = childCountMap.get(d.device_id) || 0;
     const isCollapsed = state.collapsedNodes.has(d.device_id);
 
@@ -1061,7 +1061,7 @@ async function loadDeviceSparkline(deviceId) {
     const maxMs = Math.max(20, ...rows.map(r => r.response_ms || 0));
     const pts = rows.map((r, i) => {
       const x = Math.round((i / Math.max(1, rows.length - 1)) * 268) + 6;
-      const y = r.status === 'offline' ? 58 : Math.max(6, 56 - Math.round(((r.response_ms || 0) / maxMs) * 48));
+      const y = r.status === 'net_down' ? 58 : Math.max(6, 56 - Math.round(((r.response_ms || 0) / maxMs) * 48));
       return `${x},${y}`;
     }).join(' ');
     svg.innerHTML = `
@@ -1075,7 +1075,7 @@ function populateInspector(dev) {
   const slowMs = parseInt(state.settings.slow_threshold_ms || '350', 10);
   const isSlow = dev.status === 'online' && dev.response_ms > slowMs;
   const pill = document.getElementById('insp-status-badge');
-  pill.textContent = isSlow ? 'high ping' : dev.status === 'standby' ? 'offline' : dev.status === 'offline' ? 'network down / ping problem' : dev.status === 'online' ? 'online' : dev.status;
+  pill.textContent = isSlow ? 'high ping' : dev.status === 'offline' ? 'offline' : dev.status === 'net_down' ? 'network down / ping problem' : dev.status === 'online' ? 'online' : dev.status;
   pill.className = `status-pill ${isSlow ? 'warning' : dev.status}`;
 
   document.getElementById('insp-id').value = dev.device_id;
@@ -1272,7 +1272,8 @@ function renderNetworks() {
         <span>Gateway: <strong class="mono">${escapeHtml(n.gateway_ip || 'Auto')}</strong></span>
         <span>Devices: <strong>${n.device_count || 0}</strong></span>
         <span style="color:#4ade80;">Online: <strong>${n.online_count || 0}</strong></span>
-        <span style="color:#f87171;">Net Down: <strong>${n.offline_count || 0}</strong></span>
+        <span style="color:#f87171;">Net Down: <strong>${n.net_down_count || 0}</strong></span>
+        <span style="color:#94a3b8;">Offline: <strong>${n.offline_count || 0}</strong></span>
       </div>
       <div class="muted small">Last scan: ${formatTime(n.last_scanned_at)}</div>
       <div class="network-actions">
@@ -1383,7 +1384,7 @@ function renderDevicesTable() {
   }
 
   tbody.innerHTML = slice.map(d => {
-    const statusLabel = d.status === 'online' ? 'Online' : d.status === 'standby' ? 'Offline' : d.status === 'offline' ? 'Network Down / Ping Problem' : d.status;
+    const statusLabel = d.status === 'online' ? 'Online' : d.status === 'offline' ? 'Offline' : d.status === 'net_down' ? 'Network Down / Ping Problem' : d.status;
     return `
     <tr>
       <td><span class="status-pill ${d.status}">${escapeHtml(statusLabel)}</span></td>
@@ -1442,7 +1443,7 @@ function renderAlertsTable() {
   }
   tbody.innerHTML = state.alerts.map(a => `
     <tr>
-      <td><span class="status-pill ${a.severity === 'critical' ? 'offline' : 'warning'}">${escapeHtml(a.severity)}${a.escalated ? ' • ESC' : ''}</span></td>
+      <td><span class="status-pill ${a.severity === 'critical' ? 'net-down' : 'warning'}">${escapeHtml(a.severity)}${a.escalated ? ' • ESC' : ''}</span></td>
       <td><strong>${escapeHtml(a.zone || 'General')}</strong><div>${escapeHtml(a.device_name || '')}</div><div class="mono small muted">${escapeHtml(a.ip_address || '')}</div></td>
       <td>${escapeHtml(a.message)}</td>
       <td>${a.email_sent ? `<span style="color:#4ade80;">Sent to ${escapeHtml(a.email_to)}</span>` : `<span class="muted small">${escapeHtml(a.email_error || 'Not sent')}</span>`}</td>
@@ -1875,7 +1876,7 @@ function renderPerformanceTable() {
     <tr>
       <td><span class="health-badge ${escapeHtml(d.healthGrade)}">${escapeHtml(d.healthGrade.replace('_', ' '))}</span><div class="muted small">Score ${d.problemScore}</div></td>
       <td><strong>${escapeHtml(d.name)}</strong><div class="mono small muted">${escapeHtml(d.ip_address)} • ${escapeHtml(d.zone || 'General')}</div></td>
-      <td><strong>${d.availabilityPct}%</strong> <span class="muted small">(${d.onlineCount}/${d.samples} up)</span><div class="small" style="color:${d.downCount > 0 ? '#f87171' : '#94a3b8'}">${d.downCount} net/ping down, ${d.slowCount} slow, ${d.standbyCount} offline</div></td>
+      <td><strong>${d.availabilityPct}%</strong> <span class="muted small">(${d.onlineCount}/${d.samples} up)</span><div class="small" style="color:${d.netDownCount > 0 ? '#f87171' : '#94a3b8'}">${d.netDownCount || 0} net down, ${d.slowCount || 0} slow, ${d.offlineCount || 0} offline</div></td>
       <td>${d.flapCount}</td>
       <td>${d.avgMs} ms / <strong>${d.maxMs} ms</strong></td>
       <td class="small">${escapeHtml(d.recommendation)}</td>
