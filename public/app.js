@@ -14,6 +14,8 @@ const state = {
   devicePage: 1,
   devicePageSize: 50,
   soundEnabled: true,
+  popupsPaused: localStorage.getItem('noc_popups_paused') === 'true',
+  suppressedPopupCount: 0,
   eventSource: null,
   map: {
     scale: 1, tx: 40, ty: 40,
@@ -72,7 +74,8 @@ function playAlertChime(severity = 'critical') {
   } catch {}
 }
 
-function showPopupNotification({ title, message, meta = '', severity = 'info', deviceId = '', alertId = '', sticky = false }) {
+function showPopupNotification({ title, message, meta = '', severity = 'info', deviceId = '', alertId = '', sticky = false, force = false }) {
+  if (state.popupsPaused && !force) return;
   const stack = document.getElementById('popup-stack');
   const card = document.createElement('div');
   card.className = `popup-card ${severity}`;
@@ -103,8 +106,28 @@ function showPopupNotification({ title, message, meta = '', severity = 'info', d
 }
 
 function triggerBrowserNotification(title, body) {
+  if (state.popupsPaused) return;
   if ('Notification' in window && Notification.permission === 'granted') {
     new Notification(title, { body });
+  }
+}
+
+function applyPopupsStateUI() {
+  const btn = document.getElementById('toggle-popups-btn');
+  const banner = document.getElementById('popup-paused-banner');
+  const countEl = document.getElementById('popup-suppressed-count');
+  if (btn) {
+    btn.textContent = state.popupsPaused ? 'Pop-ups: STOPPED' : 'Pop-ups: ON';
+    btn.classList.toggle('active', !state.popupsPaused);
+    btn.classList.toggle('paused', state.popupsPaused);
+  }
+  if (banner) {
+    banner.classList.toggle('hidden', !state.popupsPaused);
+  }
+  if (countEl) {
+    countEl.textContent = state.suppressedPopupCount > 0
+      ? ` (${state.suppressedPopupCount} muted while stopped)`
+      : '';
   }
 }
 
@@ -126,6 +149,7 @@ async function enterApp() {
   await refreshAllData();
   connectSSE();
   updateNotifyButton();
+  applyPopupsStateUI();
   setInterval(() => { refreshAllData(); }, 60000);
 }
 
@@ -143,6 +167,12 @@ function connectSSE() {
 
   es.addEventListener('alert', (e) => {
     const data = JSON.parse(e.data);
+    if (state.popupsPaused) {
+      state.suppressedPopupCount++;
+      applyPopupsStateUI();
+      refreshAllData();
+      return;
+    }
     const title = data.alertType === 'escalation'
       ? 'URGENT ESCALATION'
       : data.severity === 'critical'
@@ -1610,15 +1640,38 @@ document.getElementById('toggle-sound').onclick = () => {
   btn.classList.toggle('active', state.soundEnabled);
 };
 
+function setPopupsPaused(paused) {
+  state.popupsPaused = Boolean(paused);
+  localStorage.setItem('noc_popups_paused', state.popupsPaused ? 'true' : 'false');
+  if (state.popupsPaused) {
+    const stack = document.getElementById('popup-stack');
+    if (stack) stack.innerHTML = '';
+  } else {
+    state.suppressedPopupCount = 0;
+  }
+  applyPopupsStateUI();
+  showPopupNotification({
+    title: state.popupsPaused ? 'Pop-up Notifications Stopped' : 'Pop-up Notifications Started',
+    message: state.popupsPaused
+      ? 'Pop-ups and alert chimes are stopped until you click Start Pop-ups.'
+      : 'Live pop-up notifications are active again.',
+    severity: state.popupsPaused ? 'warning' : 'resolved',
+    force: true
+  });
+}
+
+document.getElementById('toggle-popups-btn').onclick = () => setPopupsPaused(!state.popupsPaused);
+document.getElementById('banner-start-popups-btn').onclick = () => setPopupsPaused(false);
+
 function updateNotifyButton() {
   const btn = document.getElementById('toggle-desktop-notify');
   if (!('Notification' in window) || !window.isSecureContext) {
-    btn.title = 'Desktop browser pop-ups require localhost or HTTPS; in-app pop-ups and sound still work over LAN IP.';
+    btn.title = 'OS browser pop-ups require localhost or HTTPS; in-app pop-ups still work over LAN IP.';
     btn.classList.add('hidden');
     return;
   }
-  if (Notification.permission === 'granted') { btn.textContent = 'Pop-ups: ON'; btn.classList.add('active'); }
-  else { btn.textContent = 'Enable Pop-ups'; btn.classList.remove('active'); }
+  if (Notification.permission === 'granted') { btn.textContent = 'OS Alerts: ON'; btn.classList.add('active'); }
+  else { btn.textContent = 'Enable OS Alerts'; btn.classList.remove('active'); }
 }
 document.getElementById('toggle-desktop-notify').onclick = async () => {
   if ('Notification' in window && window.isSecureContext) {

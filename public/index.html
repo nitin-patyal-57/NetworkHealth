@@ -115,8 +115,9 @@
         </div>
         <div class="topbar-actions">
           <button id="toggle-monitoring-btn" class="btn btn-ghost btn-sm active" title="Stop/Pause or Continue 24x7 monitoring">24x7: RUNNING</button>
+          <button id="toggle-popups-btn" class="btn btn-ghost btn-sm active" title="Stop alert pop-ups until you click Start">Pop-ups: ON</button>
           <button id="toggle-wallboard" class="btn btn-ghost btn-sm">Wallboard</button>
-          <button id="toggle-desktop-notify" class="btn btn-ghost btn-sm">Enable Pop-ups</button>
+          <button id="toggle-desktop-notify" class="btn btn-ghost btn-sm">OS Alerts</button>
           <button id="toggle-sound" class="btn btn-ghost btn-sm active">Sound: ON</button>
           <button id="quick-check-all" class="btn btn-secondary btn-sm">Sweep Fleet Now</button>
           <button id="quick-add-network" class="btn btn-primary btn-sm">+ Add Network</button>
@@ -127,6 +128,15 @@
       <div id="paused-banner" class="paused-banner hidden">
         <span><strong>24x7 Monitoring is STOPPED / PAUSED.</strong> Live sweeps, LAN scans, and alert emails are paused.</span>
         <button id="banner-resume-btn" class="btn btn-primary btn-sm">Continue 24x7 Monitoring</button>
+      </div>
+
+      <!-- Pop-up Notifications Stopped Banner -->
+      <div id="popup-paused-banner" class="paused-banner hidden">
+        <span>
+          <strong>Pop-up Notifications are STOPPED.</strong> Alerts continue silently in the dashboard &amp; logs until you click Start.
+          <span id="popup-suppressed-count" class="muted"></span>
+        </span>
+        <button id="banner-start-popups-btn" class="btn btn-primary btn-sm">Start Pop-ups</button>
       </div>
 
       <!-- Live Scan Progress Banner -->
