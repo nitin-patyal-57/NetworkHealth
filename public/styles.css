@@ -406,6 +406,16 @@ input:focus, select:focus, textarea:focus { border-color: var(--primary); }
   background: #080d1a; border: 1px solid var(--border); border-radius: 8px;
   padding: 12px; overflow: auto; max-height: 520px; margin-top: 8px;
 }
+.dash-flowchart-wrap {
+  background: #080d1a; border: 1px solid var(--border); border-radius: 8px;
+  padding: 12px; overflow: auto; margin-top: 8px;
+}
+.dash-flowchart-svg { display: block; min-width: 100%; }
+.dash-flow-node { cursor: pointer; }
+.dash-flow-node:hover rect.flow-box { stroke: var(--primary); fill: #16233d; }
+.flow-pod-node { cursor: pointer; }
+.flow-pod-node:hover rect.pod-card { stroke: var(--primary); fill: #16233d; }
+.flow-pod-frame { fill: rgba(15, 23, 42, 0.72); stroke: #253654; stroke-width: 1.4; stroke-dasharray: 5 3; rx: 12; }
 .offline-diagram-svg { display: block; min-width: 100%; }
 .offline-node { cursor: pointer; }
 .offline-node:hover rect.node-card { stroke: #94a3b8; fill: #15223b; }

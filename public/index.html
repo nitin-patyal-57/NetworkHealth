@@ -171,6 +171,23 @@
           </div>
         </div>
 
+        <!-- Executive Live Network Flow Chart -->
+        <div class="card" id="dash-flowchart-card">
+          <div class="card-head-row">
+            <div>
+              <h3>Live Network Architecture Flow Chart</h3>
+              <p class="muted small" style="margin:2px 0 0;">Core Gateway &#8594; Subnet Segment Pods &#8594; Live Status Distribution. Click any Segment Pod to inspect its devices.</p>
+            </div>
+            <div class="header-actions">
+              <span id="dash-flow-summary" class="muted small">Loading topology...</span>
+              <button id="dash-open-flowchart-btn" class="btn btn-primary btn-sm">Open Interactive Flowchart</button>
+            </div>
+          </div>
+          <div id="dash-flowchart-wrap" class="dash-flowchart-wrap">
+            <svg id="dash-flowchart-svg" class="dash-flowchart-svg"></svg>
+          </div>
+        </div>
+
         <div id="zones-grid" class="zones-grid"></div>
 
         <!-- Executive Network Analytics Row -->
@@ -256,8 +273,8 @@
             <button id="map-add-device-btn" class="btn btn-secondary btn-sm">+ Add Device</button>
           </div>
           <div class="map-toolbar-right">
-            <button id="map-collapse-all" class="btn btn-ghost btn-sm">Collapse Leaves</button>
-            <button id="map-expand-all" class="btn btn-ghost btn-sm">Expand All</button>
+            <button id="map-collapse-all" class="btn btn-ghost btn-sm active" title="Group large router fleets into crisp expandable 24-device pods">Smart Pods</button>
+            <button id="map-expand-all" class="btn btn-ghost btn-sm" title="Expand all segments side-by-side into a wide flowchart">Expand All Pods</button>
             <button id="map-auto-layout" class="btn btn-ghost btn-sm">Auto-Flow Layout</button>
             <button id="map-fit-view" class="btn btn-secondary btn-sm">Fit Diagram</button>
             <button id="map-zoom-out" class="btn btn-ghost btn-sm">-</button>

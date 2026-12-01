@@ -11,6 +11,10 @@ const state = {
   scanLogs: [],
   selectedDeviceId: null,
   collapsedNodes: new Set(),
+  expandedPods: new Set(),
+  mapFlowMode: 'pods',
+  lastMapBounds: null,
+  lastRenderedPosMap: new Map(),
   devicePage: 1,
   devicePageSize: 50,
   soundEnabled: true,
@@ -209,7 +213,7 @@ function connectSSE() {
     if (idx >= 0) state.devices[idx] = { ...state.devices[idx], ...device };
     else state.devices.push(device);
     clearTimeout(mapRenderDebounce);
-    mapRenderDebounce = setTimeout(() => { renderNetworkMap(); renderOfflineDiagram(); }, 300);
+    mapRenderDebounce = setTimeout(() => { renderNetworkMap(); renderDashboardFlowchart(); renderOfflineDiagram(); }, 300);
     if (state.selectedDeviceId === device.device_id) populateInspector(device);
   });
 
@@ -375,6 +379,7 @@ async function loadDevices() {
   state.devices = await api('/api/devices');
   populateDropdowns();
   renderDevicesTable();
+  renderDashboardFlowchart();
   renderOfflineDiagram();
   renderNetworkMap();
 }
@@ -539,23 +544,24 @@ window.openZoneDevices = (zone) => {
 window.locateAlertDevice = (devId) => {
   const target = state.devices.find(d => d.device_id === devId);
   if (target) {
-    // Ensure node isn't hidden by restrictive map filters or collapsed parent
     const critEl = document.getElementById('map-crit-filter');
     if (critEl && critEl.value) critEl.value = '';
     const zEl = document.getElementById('map-zone-filter');
     if (zEl && zEl.value && zEl.value !== (target.zone || 'General')) zEl.value = '';
     state.collapsedNodes.clear();
+    // Auto-expand the segment pod containing target if in Pod View
+    const parentId = target.parent_device_id || '__ROOT__';
+    const siblings = state.devices.filter(d => (d.parent_device_id || '__ROOT__') === parentId);
+    const pods = buildSegmentPods(siblings, parentId, 24);
+    const ownerPod = pods.find(p => p.devices.some(x => x.device_id === devId));
+    if (ownerPod) state.expandedPods.add(ownerPod.podId);
   }
   switchView('map');
   if (target) {
-    const visible = getFilteredMapDevices();
-    const defaults = computeDefaultPositions(visible);
-    const pos = (target.pos_x !== null && target.pos_x !== undefined)
-      ? { x: Number(target.pos_x), y: Number(target.pos_y) }
-      : defaults.get(target.device_id);
+    const pos = state.lastRenderedPosMap.get(target.device_id);
     if (pos) {
       const container = document.getElementById('map-canvas-container');
-      state.map.scale = Math.max(state.map.scale, 1);
+      state.map.scale = 1;
       state.map.tx = Math.round((container.clientWidth || 900) / 2 - (pos.x + MAP_NODE_W / 2) * state.map.scale);
       state.map.ty = Math.round((container.clientHeight || 600) / 2 - (pos.y + MAP_NODE_H / 2) * state.map.scale);
       applyMapTransform();
@@ -749,26 +755,266 @@ function computeDefaultPositions(devices) {
   return placed;
 }
 
-function fitMapToScreen() {
-  const devices = getFilteredMapDevices();
-  if (devices.length === 0) return;
-  const container = document.getElementById('map-canvas-container');
-  const defaults = computeDefaultPositions(devices);
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  devices.forEach(d => {
-    const def = defaults.get(d.device_id);
-    const x = d.pos_x !== null && d.pos_x !== undefined ? Number(d.pos_x) : def.x;
-    const y = d.pos_y !== null && d.pos_y !== undefined ? Number(d.pos_y) : def.y;
-    if (x < minX) minX = x;
-    if (y < minY) minY = y;
-    if (x + MAP_NODE_W > maxX) maxX = x + MAP_NODE_W;
-    if (y + MAP_NODE_H > maxY) maxY = y + MAP_NODE_H;
+function buildSegmentPods(leafDevs, parentId, podSize = 24) {
+  const sorted = [...leafDevs].sort((a, b) =>
+    (a.zone || 'General').localeCompare(b.zone || 'General') || ipSortValue(a.ip_address) - ipSortValue(b.ip_address)
+  );
+  const byZone = new Map();
+  for (const d of sorted) {
+    const z = d.zone || 'General';
+    if (!byZone.has(z)) byZone.set(z, []);
+    byZone.get(z).push(d);
+  }
+  const slowMs = parseInt(state.settings?.slow_threshold_ms || '350', 10);
+  const pods = [];
+  let idx = 0;
+  for (const [zone, list] of byZone.entries()) {
+    const totalChunks = Math.ceil(list.length / podSize);
+    for (let c = 0; c < totalChunks; c++) {
+      const slice = list.slice(c * podSize, (c + 1) * podSize);
+      idx++;
+      const firstIp = slice[0]?.ip_address || '';
+      const lastIp = slice[slice.length - 1]?.ip_address || '';
+      const shortRange = firstIp && lastIp && firstIp !== lastIp
+        ? `.${firstIp.split('.').pop()} – .${lastIp.split('.').pop()}`
+        : firstIp;
+      const on = slice.filter(d => d.status === 'online').length;
+      const nd = slice.filter(d => d.status === 'net_down').length;
+      const off = slice.filter(d => d.status === 'offline').length;
+      const slow = slice.filter(d => d.status === 'online' && d.response_ms > slowMs).length;
+      const lats = slice.filter(d => d.status === 'online' && d.response_ms > 0).map(d => d.response_ms);
+      const avgMs = lats.length ? Math.round(lats.reduce((a, b) => a + b, 0) / lats.length) : 0;
+      pods.push({
+        podId: `POD::${parentId}::${idx}`,
+        parentId,
+        index: idx,
+        zone,
+        title: totalChunks > 1 ? `${zone} • Block ${c + 1}` : zone,
+        subtitle: `${shortRange} (${slice.length} devices)`,
+        devices: slice,
+        onlineCount: on,
+        netDownCount: nd,
+        offlineCount: off,
+        slowCount: slow,
+        avgMs
+      });
+    }
+  }
+  return pods;
+}
+
+function renderDashboardFlowchart() {
+  const svg = document.getElementById('dash-flowchart-svg');
+  const sumEl = document.getElementById('dash-flow-summary');
+  if (!svg) return;
+  svg.innerHTML = '';
+
+  const devs = state.devices || [];
+  if (sumEl) {
+    const on = devs.filter(d => d.status === 'online').length;
+    const nd = devs.filter(d => d.status === 'net_down').length;
+    const off = devs.filter(d => d.status === 'offline').length;
+    sumEl.textContent = `${devs.length} Total • ${on} Online • ${nd} Net Down • ${off} Offline`;
+  }
+
+  if (devs.length === 0) {
+    svg.setAttribute('viewBox', '0 0 800 120');
+    svg.setAttribute('height', '120');
+    svg.innerHTML = `<text x="400" y="65" text-anchor="middle" fill="#64748b" font-size="13">No devices discovered yet. Connect LAN or add a network to render the flowchart.</text>`;
+    return;
+  }
+
+  const byId = new Map(devs.map(d => [d.device_id, d]));
+  const hubs = devs.filter(d => (!d.parent_device_id || !byId.has(d.parent_device_id)) && devs.some(c => c.parent_device_id === d.device_id));
+  const primaryHub = hubs[0] || devs.find(d => ['router', 'switch', 'firewall'].includes(d.type)) || null;
+  const leafDevs = primaryHub ? devs.filter(d => d.device_id !== primaryHub.device_id) : devs;
+  const pods = buildSegmentPods(leafDevs, primaryHub ? primaryHub.device_id : '__ROOT__', 24);
+
+  const podCols = pods.length <= 4 ? 1 : 2;
+  const podRows = Math.ceil(pods.length / podCols);
+  const podW = 240;
+  const podH = 66;
+  const podGapX = 266;
+  const podGapY = 82;
+
+  const col1X = 28;
+  const col2X = 330;
+  const col3X = col2X + (podCols === 2 ? podGapX + podW + 90 : podW + 105);
+  const totalH = Math.max(290, 48 + podRows * podGapY + 24);
+  const totalW = col3X + 235;
+  const midY = Math.round(totalH / 2);
+
+  const ns = 'http://www.w3.org/2000/svg';
+  const mk = (tag, attrs) => {
+    const n = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
+    return n;
+  };
+
+  const defs = mk('defs', {});
+  defs.innerHTML = `
+    <marker id="dash-arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+    </marker>
+    <marker id="dash-arrow-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#4ade80"/>
+    </marker>
+    <marker id="dash-arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#f87171"/>
+    </marker>
+    <marker id="dash-arrow-slate" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/>
+    </marker>
+  `;
+  svg.appendChild(defs);
+
+  const coreW = 225;
+  const coreH = 92;
+  const coreY = Math.round(midY - coreH / 2);
+  const coreRightX = col1X + coreW;
+  const coreCenterY = coreY + coreH / 2;
+
+  const onCount = devs.filter(d => d.status === 'online').length;
+  const ndCount = devs.filter(d => d.status === 'net_down').length;
+  const offCount = devs.filter(d => d.status === 'offline').length;
+  const outcomes = [
+    { label: 'ONLINE (WORKING)', count: onCount, color: '#4ade80', bg: 'rgba(34,197,94,0.12)', arrow: 'dash-arrow-green', filter: 'active_net', targetView: 'map' },
+    { label: 'NETWORK DOWN', count: ndCount, color: '#f87171', bg: 'rgba(239,68,68,0.12)', arrow: 'dash-arrow-red', filter: 'issues', targetView: 'map' },
+    { label: 'OFFLINE (DEVICE OFF)', count: offCount, color: '#cbd5e1', bg: 'rgba(100,116,139,0.16)', arrow: 'dash-arrow-slate', filter: 'offline_only', targetView: 'map' }
+  ];
+  const outW = 205;
+  const outH = 66;
+  const outStartY = Math.round(midY - (outcomes.length * 86 - 20) / 2);
+
+  const podCoords = pods.map((p, idx) => {
+    const c = Math.floor(idx / podRows);
+    const r = idx % podRows;
+    return {
+      pod: p,
+      x: col2X + c * podGapX,
+      y: Math.round((totalH - podRows * podGapY + 16) / 2) + r * podGapY
+    };
   });
+
+  podCoords.forEach(({ pod, x, y }) => {
+    const py = y + podH / 2;
+    const isErr = pod.netDownCount > 0;
+    const busX = col1X + coreW + 38;
+    svg.appendChild(mk('path', {
+      d: `M ${coreRightX} ${coreCenterY} L ${busX} ${coreCenterY} L ${busX} ${py} L ${x - 2} ${py}`,
+      fill: 'none',
+      stroke: isErr ? 'rgba(248,113,113,0.7)' : 'rgba(56,189,248,0.45)',
+      'stroke-width': 1.6,
+      'marker-end': isErr ? 'url(#dash-arrow-red)' : 'url(#dash-arrow-blue)'
+    }));
+
+    const collectorX = col3X - 44;
+    const targets = [];
+    if (pod.onlineCount > 0) targets.push(0);
+    if (pod.netDownCount > 0) targets.push(1);
+    if (pod.offlineCount > 0) targets.push(2);
+    for (const ti of targets) {
+      const oy = outStartY + ti * 86 + outH / 2;
+      svg.appendChild(mk('path', {
+        d: `M ${x + podW} ${py} C ${collectorX} ${py}, ${collectorX} ${oy}, ${col3X - 4} ${oy}`,
+        fill: 'none',
+        stroke: ti === 1 ? 'rgba(248,113,113,0.45)' : ti === 2 ? 'rgba(148,163,184,0.45)' : 'rgba(74,222,128,0.28)',
+        'stroke-width': 1.4,
+        'marker-end': `url(#${outcomes[ti].arrow})`
+      }));
+    }
+  });
+
+  const coreDown = primaryHub && primaryHub.status === 'net_down';
+  const coreG = mk('g', { transform: `translate(${col1X}, ${coreY})`, class: 'dash-flow-node' });
+  coreG.innerHTML = `
+    <rect class="flow-box" width="${coreW}" height="${coreH}" rx="12" fill="#111b2e" stroke="${coreDown ? '#f87171' : '#38bdf8'}" stroke-width="2"></rect>
+    <rect x="0" y="8" width="5" height="${coreH - 16}" rx="2.5" fill="${coreDown ? '#f87171' : '#4ade80'}"></rect>
+    <text x="18" y="27" fill="#7dd3fc" font-size="10.5" font-weight="700">CORE GATEWAY / LAN</text>
+    <text x="18" y="47" fill="#f8fafc" font-size="13.5" font-weight="700">${escapeHtml((primaryHub ? primaryHub.name : 'Company Network').slice(0, 22))}</text>
+    <text x="18" y="66" fill="#94a3b8" font-size="11.5" font-family="monospace">${escapeHtml(primaryHub ? primaryHub.ip_address : 'All Subnets')}</text>
+    <text x="${coreW - 14}" y="78" text-anchor="end" fill="${coreDown ? '#f87171' : '#4ade80'}" font-size="11" font-weight="700">${coreDown ? 'NET DOWN' : `${primaryHub?.response_ms || 1}ms • ONLINE`}</text>
+  `;
+  coreG.onclick = () => {
+    if (primaryHub) locateAlertDevice(primaryHub.device_id);
+    else switchView('map');
+  };
+  svg.appendChild(coreG);
+
+  podCoords.forEach(({ pod, x, y }) => {
+    const borderCol = pod.netDownCount > 0 ? '#f87171' : pod.offlineCount > 0 ? '#94a3b8' : 'rgba(34,197,94,0.55)';
+    const g = mk('g', { transform: `translate(${x}, ${y})`, class: 'dash-flow-node' });
+    const pctOn = pod.devices.length ? (pod.onlineCount / pod.devices.length) * (podW - 24) : 0;
+    const pctNd = pod.devices.length ? (pod.netDownCount / pod.devices.length) * (podW - 24) : 0;
+    g.innerHTML = `
+      <rect class="flow-box" width="${podW}" height="${podH}" rx="10" fill="#111b2e" stroke="${borderCol}" stroke-width="1.5"></rect>
+      <text x="12" y="21" fill="#f8fafc" font-size="12" font-weight="700">${escapeHtml(pod.title.slice(0, 25))}</text>
+      <text x="12" y="38" fill="#94a3b8" font-size="10.5" font-family="monospace">${escapeHtml(pod.subtitle)}</text>
+      <text x="${podW - 12}" y="21" text-anchor="end" fill="#4ade80" font-size="11" font-weight="700">${pod.onlineCount}/${pod.devices.length} Up</text>
+      <text x="${podW - 12}" y="38" text-anchor="end" fill="${pod.netDownCount > 0 ? '#f87171' : '#94a3b8'}" font-size="10">${pod.netDownCount > 0 ? `${pod.netDownCount} Net Down` : pod.offlineCount > 0 ? `${pod.offlineCount} Offline` : `${pod.avgMs}ms avg`}</text>
+      <rect x="12" y="49" width="${podW - 24}" height="6" rx="3" fill="#1e293b"></rect>
+      <rect x="12" y="49" width="${Math.round(pctOn)}" height="6" rx="3" fill="#22c55e"></rect>
+      ${pctNd > 0 ? `<rect x="${12 + Math.round(pctOn)}" y="49" width="${Math.round(pctNd)}" height="6" rx="3" fill="#ef4444"></rect>` : ''}
+    `;
+    g.onclick = () => {
+      state.mapFlowMode = 'pods';
+      state.expandedPods.clear();
+      state.expandedPods.add(pod.podId);
+      switchView('map');
+    };
+    svg.appendChild(g);
+  });
+
+  outcomes.forEach((o, i) => {
+    const oy = outStartY + i * 86;
+    const g = mk('g', { transform: `translate(${col3X}, ${oy})`, class: 'dash-flow-node' });
+    g.innerHTML = `
+      <rect class="flow-box" width="${outW}" height="${outH}" rx="10" fill="${o.bg}" stroke="${o.color}" stroke-width="1.6"></rect>
+      <text x="14" y="24" fill="${o.color}" font-size="10.5" font-weight="700">${o.label}</text>
+      <text x="14" y="49" fill="#f8fafc" font-size="22" font-weight="700">${o.count}</text>
+      <text x="${outW - 12}" y="47" text-anchor="end" fill="#94a3b8" font-size="11">View &#8594;</text>
+    `;
+    g.onclick = () => {
+      document.getElementById('map-crit-filter').value = o.filter;
+      switchView(o.targetView);
+    };
+    svg.appendChild(g);
+  });
+
+  svg.setAttribute('viewBox', `0 0 ${totalW} ${totalH}`);
+  svg.setAttribute('width', totalW);
+  svg.setAttribute('height', totalH);
+}
+
+const dashFlowBtn = document.getElementById('dash-open-flowchart-btn');
+if (dashFlowBtn) dashFlowBtn.onclick = () => switchView('map');
+
+function fitMapToScreen() {
+  const container = document.getElementById('map-canvas-container');
+  let bounds = state.lastMapBounds;
+  if (!bounds) {
+    const devices = getFilteredMapDevices();
+    if (devices.length === 0) return;
+    const defaults = computeDefaultPositions(devices);
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    devices.forEach(d => {
+      const def = defaults.get(d.device_id);
+      const x = d.pos_x !== null && d.pos_x !== undefined ? Number(d.pos_x) : def.x;
+      const y = d.pos_y !== null && d.pos_y !== undefined ? Number(d.pos_y) : def.y;
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x + MAP_NODE_W > maxX) maxX = x + MAP_NODE_W;
+      if (y + MAP_NODE_H > maxY) maxY = y + MAP_NODE_H;
+    });
+    bounds = { minX, minY, maxX, maxY };
+  }
+  const { minX, minY, maxX, maxY } = bounds;
+  if (!Number.isFinite(minX) || !Number.isFinite(maxX)) return;
   const cw = Math.max(300, container.clientWidth || 900);
   const ch = Math.max(250, container.clientHeight || 600);
-  const bw = Math.max(220, maxX - minX + 90);
-  const bh = Math.max(140, maxY - minY + 90);
-  const scale = Math.min(1.05, Math.max(0.12, Math.min(cw / bw, ch / bh)));
+  const bw = Math.max(220, maxX - minX + 80);
+  const bh = Math.max(140, maxY - minY + 80);
+  const scale = Math.min(1.05, Math.max(0.15, Math.min(cw / bw, ch / bh)));
   state.map.scale = Number(scale.toFixed(2));
   state.map.tx = Math.round((cw - (maxX - minX) * state.map.scale) / 2 - minX * state.map.scale);
   state.map.ty = Math.round((ch - (maxY - minY) * state.map.scale) / 2 - minY * state.map.scale);
@@ -958,6 +1204,13 @@ function renderNetworkMap() {
   const nodesLayer = document.getElementById('map-nodes-layer');
   linksLayer.innerHTML = '';
   nodesLayer.innerHTML = '';
+  state.lastRenderedPosMap.clear();
+  state.lastMapBounds = null;
+
+  const podsBtn = document.getElementById('map-collapse-all');
+  const expBtn = document.getElementById('map-expand-all');
+  if (podsBtn) podsBtn.classList.toggle('active', state.mapFlowMode === 'pods');
+  if (expBtn) expBtn.classList.toggle('active', state.mapFlowMode === 'expanded');
 
   if (devices.length === 0) {
     emptyEl.classList.remove('hidden');
@@ -965,7 +1218,7 @@ function renderNetworkMap() {
   }
   emptyEl.classList.add('hidden');
 
-  // Count children in full state for collapse badge
+  const slowMs = parseInt(state.settings.slow_threshold_ms || '350', 10);
   const childCountMap = new Map();
   for (const d of state.devices) {
     if (d.parent_device_id) {
@@ -973,118 +1226,29 @@ function renderNetworkMap() {
     }
   }
 
-  const defaults = computeDefaultPositions(devices);
-  const posMap = new Map();
-  devices.forEach(d => {
-    const def = defaults.get(d.device_id);
-    posMap.set(d.device_id, {
-      x: d.pos_x !== null && d.pos_x !== undefined ? Number(d.pos_x) : def.x,
-      y: d.pos_y !== null && d.pos_y !== undefined ? Number(d.pos_y) : def.y
-    });
-  });
-
-  const nodeW = MAP_NODE_W;
-  const nodeH = MAP_NODE_H;
-  const slowMs = parseInt(state.settings.slow_threshold_ms || '350', 10);
-  const deviceById = new Map(devices.map(d => [d.device_id, d]));
-
-  // Clean orthogonal backbone + row bus routing (zero wires crossing device cards)
-  const childrenByParent = new Map();
-  devices.forEach(d => {
-    if (d.parent_device_id && posMap.has(d.parent_device_id)) {
-      if (!childrenByParent.has(d.parent_device_id)) childrenByParent.set(d.parent_device_id, []);
-      childrenByParent.get(d.parent_device_id).push(d);
-    }
-  });
-
+  const ns = 'http://www.w3.org/2000/svg';
+  const mkSvg = (tag, attrs = {}) => {
+    const n = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
+    return n;
+  };
   const appendLinkPath = (dAttr, cls, arrow = true) => {
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute('d', dAttr);
-    path.setAttribute('class', cls);
+    const path = mkSvg('path', { d: dAttr, class: cls });
     if (arrow) path.setAttribute('marker-end', cls.includes('net-down') ? 'url(#flow-arrow-down)' : 'url(#flow-arrow)');
     linksLayer.appendChild(path);
   };
 
-  for (const [parentId, kids] of childrenByParent.entries()) {
-    const p1 = posMap.get(parentId);
-    const parentDev = deviceById.get(parentId);
-    const px = p1.x + nodeW / 2;
-    const py = p1.y + nodeH;
+  const bounds = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+  const trackBound = (x, y, w, h) => {
+    if (x < bounds.minX) bounds.minX = x;
+    if (y < bounds.minY) bounds.minY = y;
+    if (x + w > bounds.maxX) bounds.maxX = x + w;
+    if (y + h > bounds.maxY) bounds.maxY = y + h;
+  };
 
-    // Group kids into visual rows (within 25px Y tolerance)
-    const sortedKids = [...kids].sort((a, b) => posMap.get(a.device_id).y - posMap.get(b.device_id).y || posMap.get(a.device_id).x - posMap.get(b.device_id).x);
-    const rows = [];
-    for (const k of sortedKids) {
-      const ky = posMap.get(k.device_id).y;
-      const last = rows[rows.length - 1];
-      if (last && Math.abs(last.y - ky) <= 25) {
-        last.items.push(k);
-      } else {
-        rows.push({ y: ky, items: [k] });
-      }
-    }
-
-    if (rows.length === 1) {
-      // Single horizontal tier below parent: clean T-bus
-      const row = rows[0];
-      const railY = Math.round((py + row.y) / 2);
-      const xs = row.items.map(k => posMap.get(k.device_id).x + nodeW / 2);
-      const minX = Math.min(px, ...xs);
-      const maxX = Math.max(px, ...xs);
-      const parentDown = parentDev?.status === 'net_down';
-
-      appendLinkPath(`M ${px} ${py} L ${px} ${railY}`, `map-link trunk ${parentDown ? 'net-down' : 'online'}`, false);
-      if (maxX > minX) {
-        appendLinkPath(`M ${minX} ${railY} L ${maxX} ${railY}`, `map-link ${parentDown ? 'net-down' : 'online'}`, false);
-      }
-      for (const k of row.items) {
-        const p2 = posMap.get(k.device_id);
-        const kx = p2.x + nodeW / 2;
-        const isDown = k.status === 'net_down' || parentDown;
-        appendLinkPath(`M ${kx} ${railY} L ${kx} ${p2.y - 2}`, `map-link ${isDown ? 'net-down' : 'online'}`, true);
-      }
-    } else {
-      // Multi-row cluster: choose a vertical spine X that never overlaps any child card
-      let spineX = px;
-      const overlapsCard = kids.some(k => {
-        const cx = posMap.get(k.device_id).x;
-        return spineX >= cx - 10 && spineX <= cx + nodeW + 10;
-      });
-      if (overlapsCard) {
-        const minCardX = Math.min(...kids.map(k => posMap.get(k.device_id).x));
-        spineX = minCardX - 24;
-      }
-
-      const firstRailY = Math.min(py + 22, rows[0].y - 26);
-      const lastRailY = rows[rows.length - 1].y - 26;
-      const parentDown = parentDev?.status === 'net_down';
-
-      // Vertical backbone trunk from parent down the clear spine lane
-      const trunkPath = spineX === px
-        ? `M ${px} ${py} L ${px} ${lastRailY}`
-        : `M ${px} ${py} L ${px} ${firstRailY} L ${spineX} ${firstRailY} L ${spineX} ${lastRailY}`;
-      appendLinkPath(trunkPath, `map-link trunk ${parentDown ? 'net-down' : 'online'}`, false);
-
-      // Horizontal distribution rails above each row + short clean drops into card tops
-      for (const row of rows) {
-        const railY = row.y - 26;
-        const rowXs = row.items.map(k => posMap.get(k.device_id).x + nodeW / 2);
-        const rowMinX = Math.min(spineX, ...rowXs);
-        const rowMaxX = Math.max(spineX, ...rowXs);
-        appendLinkPath(`M ${rowMinX} ${railY} L ${rowMaxX} ${railY}`, `map-link ${parentDown ? 'net-down' : 'online'}`, false);
-
-        for (const k of row.items) {
-          const p2 = posMap.get(k.device_id);
-          const kx = p2.x + nodeW / 2;
-          const isDown = k.status === 'net_down' || parentDown;
-          appendLinkPath(`M ${kx} ${railY} L ${kx} ${p2.y - 2}`, `map-link ${isDown ? 'net-down' : 'online'}`, true);
-        }
-      }
-    }
-  }
-
-  devices.forEach(d => {
-    const pos = posMap.get(d.device_id);
+  const renderDeviceCard = (d, pos) => {
+    state.lastRenderedPosMap.set(d.device_id, pos);
+    trackBound(pos.x, pos.y, MAP_NODE_W, MAP_NODE_H);
     const isSlow = d.status === 'online' && d.response_ms > slowMs;
     const statusClass = d.status === 'maintenance' ? 'status-maintenance' : d.status === 'offline' ? 'status-offline' : d.status === 'net_down' ? 'status-net_down' : isSlow ? 'status-warning' : d.status === 'online' ? 'status-online' : '';
     const statusColor = d.status === 'maintenance' ? '#c084fc' : d.status === 'offline' ? '#94a3b8' : d.status === 'net_down' ? '#f87171' : isSlow ? '#fbbf24' : d.status === 'online' ? '#4ade80' : '#94a3b8';
@@ -1093,24 +1257,24 @@ function renderNetworkMap() {
     const kidsCount = childCountMap.get(d.device_id) || 0;
     const isCollapsed = state.collapsedNodes.has(d.device_id);
 
-    const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    g.setAttribute('class', `map-node ${statusClass} ${state.selectedDeviceId === d.device_id ? 'selected' : ''}`);
-    g.setAttribute('transform', `translate(${pos.x}, ${pos.y})`);
-
+    const g = mkSvg('g', {
+      class: `map-node ${statusClass} ${state.selectedDeviceId === d.device_id ? 'selected' : ''}`,
+      transform: `translate(${pos.x}, ${pos.y})`
+    });
     g.innerHTML = `
-      <rect class="node-card" width="${nodeW}" height="${nodeH}"></rect>
-      <rect x="0" y="6" width="4" height="${nodeH - 12}" rx="2" fill="${statusColor}"></rect>
+      <rect class="node-card" width="${MAP_NODE_W}" height="${MAP_NODE_H}"></rect>
+      <rect x="0" y="6" width="4" height="${MAP_NODE_H - 12}" rx="2" fill="${statusColor}"></rect>
       <circle cx="17" cy="22" r="4.5" fill="${statusColor}"></circle>
       <g transform="translate(27, 11) scale(0.8)" stroke="#93c5fd" stroke-width="1.8" fill="none"><path d="${getNodeIconPath(d.type)}"></path></g>
       <text x="50" y="25" fill="#f8fafc" font-size="12.5" font-weight="700">${escapeHtml(d.name.slice(0, 17))}</text>
-      ${d.criticality === 'critical' ? `<text x="${nodeW - 12}" y="24" text-anchor="end" fill="#fbbf24" font-size="11.5">★</text>` : ''}
+      ${d.criticality === 'critical' ? `<text x="${MAP_NODE_W - 12}" y="24" text-anchor="end" fill="#fbbf24" font-size="11.5">★</text>` : ''}
       <text x="14" y="45" fill="#94a3b8" font-size="11" font-family="monospace">${escapeHtml(d.ip_address)}</text>
-      <line x1="12" y1="53" x2="${nodeW - 12}" y2="53" stroke="rgba(148,163,184,0.12)" stroke-width="1"></line>
+      <line x1="12" y1="53" x2="${MAP_NODE_W - 12}" y2="53" stroke="rgba(148,163,184,0.12)" stroke-width="1"></line>
       <text x="14" y="70" fill="#7dd3fc" font-size="10.5">${escapeHtml((d.zone || 'General').slice(0, 14))}</text>
-      <rect x="${nodeW - 76}" y="57" width="66" height="19" rx="5" fill="${badgeBg}" stroke="${statusColor}" stroke-width="0.9"></rect>
-      <text x="${nodeW - 43}" y="70" text-anchor="middle" fill="${statusColor}" font-size="9.5" font-weight="700">${latencyLabel}</text>
+      <rect x="${MAP_NODE_W - 76}" y="57" width="66" height="19" rx="5" fill="${badgeBg}" stroke="${statusColor}" stroke-width="0.9"></rect>
+      <text x="${MAP_NODE_W - 43}" y="70" text-anchor="middle" fill="${statusColor}" font-size="9.5" font-weight="700">${latencyLabel}</text>
       ${kidsCount > 0 ? `
-        <g class="collapse-btn" transform="translate(${nodeW / 2 - 15}, ${nodeH - 8})" style="cursor:pointer;">
+        <g class="collapse-btn" transform="translate(${MAP_NODE_W / 2 - 15}, ${MAP_NODE_H - 8})" style="cursor:pointer;">
           <rect width="30" height="16" rx="8" fill="#1e293b" stroke="#475569"></rect>
           <text x="15" y="11" text-anchor="middle" fill="#cbd5e1" font-size="10" font-weight="700">${isCollapsed ? `+${kidsCount}` : '−'}</text>
         </g>` : ''}
@@ -1140,8 +1304,347 @@ function renderNetworkMap() {
       if (!state.map.dragMoved) selectDevice(d.device_id);
     });
     nodesLayer.appendChild(g);
+  };
+
+  const byId = new Map(devices.map(d => [d.device_id, d]));
+  const hasLargeHub = (() => {
+    if (devices.length <= 28) return false;
+    const counts = new Map();
+    for (const d of devices) {
+      const p = (d.parent_device_id && byId.has(d.parent_device_id)) ? d.parent_device_id : '__ROOT__';
+      counts.set(p, (counts.get(p) || 0) + 1);
+    }
+    return Array.from(counts.values()).some(c => c > 20);
+  })();
+
+  if (hasLargeHub) {
+    const roots = devices.filter(d => !d.parent_device_id || !byId.has(d.parent_device_id));
+    const hubs = roots.filter(r => devices.some(c => c.parent_device_id === r.device_id));
+    const orphans = roots.filter(r => !devices.some(c => c.parent_device_id === r.device_id));
+
+    let curClusterX = 60;
+    const renderHubWithPods = (hubDev, leafDevs) => {
+      const pods = buildSegmentPods(leafDevs, hubDev ? hubDev.device_id : '__ROOT__', 24);
+      const isExpandedMode = state.mapFlowMode === 'expanded';
+      const hubW = MAP_NODE_W;
+      const hubH = MAP_NODE_H;
+
+      if (!isExpandedMode) {
+        const podW = 248;
+        const podH = 104;
+        const podGapX = 282;
+        const podGapY = 148;
+        const cols = Math.min(4, Math.max(1, pods.length));
+        const multiRowEven = cols >= 2 && cols % 2 === 0 && pods.length > cols;
+        const midCol = cols / 2;
+        const spineGap = 44;
+
+        let minX = Infinity, maxX = -Infinity;
+        const podPositions = pods.map((pod, idx) => {
+          const col = idx % cols;
+          const row = Math.floor(idx / cols);
+          const px = curClusterX + col * podGapX + (multiRowEven && col >= midCol ? spineGap : 0);
+          const py = 200 + row * podGapY;
+          if (px < minX) minX = px;
+          if (px + podW > maxX) maxX = px + podW;
+          return { pod, x: px, y: py, row };
+        });
+
+        const hubX = Math.round((minX + maxX - hubW) / 2);
+        const hubY = 48;
+        if (hubDev) renderDeviceCard(hubDev, { x: hubX, y: hubY });
+
+        const hubBottomY = hubDev ? (hubY + hubH) : 110;
+        const hubCenterX = Math.round((minX + maxX) / 2);
+        const podRows = [];
+        for (const pp of podPositions) {
+          if (!podRows[pp.row]) podRows[pp.row] = [];
+          podRows[pp.row].push(pp);
+        }
+
+        const parentDown = hubDev?.status === 'net_down';
+        if (podRows.length === 1) {
+          const railY = Math.round((hubBottomY + podRows[0][0].y) / 2);
+          const xs = podRows[0].map(pp => pp.x + podW / 2);
+          appendLinkPath(`M ${hubCenterX} ${hubBottomY} L ${hubCenterX} ${railY}`, `map-link trunk ${parentDown ? 'net-down' : 'online'}`, false);
+          appendLinkPath(`M ${Math.min(hubCenterX, ...xs)} ${railY} L ${Math.max(hubCenterX, ...xs)} ${railY}`, `map-link ${parentDown ? 'net-down' : 'online'}`, false);
+          for (const pp of podRows[0]) {
+            const tx = pp.x + podW / 2;
+            const isDown = pp.pod.netDownCount > 0 || parentDown;
+            appendLinkPath(`M ${tx} ${railY} L ${tx} ${pp.y - 2}`, `map-link ${isDown ? 'net-down' : 'online'}`, true);
+          }
+        } else {
+          let spineX = hubCenterX;
+          if (podPositions.some(pp => spineX >= pp.x - 10 && spineX <= pp.x + podW + 10)) spineX = minX - 24;
+          const firstRailY = Math.min(hubBottomY + 24, podRows[0][0].y - 24);
+          const lastRailY = podRows[podRows.length - 1][0].y - 24;
+          const trunkD = spineX === hubCenterX
+            ? `M ${hubCenterX} ${hubBottomY} L ${hubCenterX} ${lastRailY}`
+            : `M ${hubCenterX} ${hubBottomY} L ${hubCenterX} ${firstRailY} L ${spineX} ${firstRailY} L ${spineX} ${lastRailY}`;
+          appendLinkPath(trunkD, `map-link trunk ${parentDown ? 'net-down' : 'online'}`, false);
+          for (const r of podRows) {
+            const railY = r[0].y - 24;
+            const rxs = r.map(pp => pp.x + podW / 2);
+            appendLinkPath(`M ${Math.min(spineX, ...rxs)} ${railY} L ${Math.max(spineX, ...rxs)} ${railY}`, `map-link ${parentDown ? 'net-down' : 'online'}`, false);
+            for (const pp of r) {
+              const tx = pp.x + podW / 2;
+              const isDown = pp.pod.netDownCount > 0 || parentDown;
+              appendLinkPath(`M ${tx} ${railY} L ${tx} ${pp.y - 2}`, `map-link ${isDown ? 'net-down' : 'online'}`, true);
+            }
+          }
+        }
+
+        const expandedHere = [];
+        for (const pp of podPositions) {
+          const { pod, x, y } = pp;
+          trackBound(x, y, podW, podH);
+          const isOpen = state.expandedPods.has(pod.podId);
+          if (isOpen) expandedHere.push(pp);
+
+          const stroke = pod.netDownCount > 0 ? '#f87171' : pod.offlineCount > 0 ? '#94a3b8' : 'rgba(34,197,94,0.55)';
+          const pg = mkSvg('g', { class: 'flow-pod-node', transform: `translate(${x}, ${y})` });
+          const pctOn = pod.devices.length ? Math.round((pod.onlineCount / pod.devices.length) * (podW - 28)) : 0;
+          const pctNd = pod.devices.length ? Math.round((pod.netDownCount / pod.devices.length) * (podW - 28)) : 0;
+          pg.innerHTML = `
+            <rect class="pod-card" width="${podW}" height="${podH}" rx="11" fill="#111b2e" stroke="${stroke}" stroke-width="${isOpen ? 2.4 : 1.7}"></rect>
+            <rect x="0" y="8" width="4" height="${podH - 16}" rx="2" fill="${pod.netDownCount > 0 ? '#f87171' : '#4ade80'}"></rect>
+            <text x="14" y="24" fill="#f8fafc" font-size="13" font-weight="700">${escapeHtml(pod.title.slice(0, 22))}</text>
+            <text x="14" y="42" fill="#94a3b8" font-size="11" font-family="monospace">${escapeHtml(pod.subtitle)}</text>
+            <text x="14" y="61" fill="#4ade80" font-size="11" font-weight="700">${pod.onlineCount} Online</text>
+            <text x="92" y="61" fill="${pod.netDownCount > 0 ? '#f87171' : '#64748b'}" font-size="10.5">${pod.netDownCount} Net Down</text>
+            <text x="180" y="61" fill="#cbd5e1" font-size="10.5">${pod.offlineCount} Off</text>
+            <rect x="14" y="71" width="${podW - 28}" height="6" rx="3" fill="#1e293b"></rect>
+            <rect x="14" y="71" width="${pctOn}" height="6" rx="3" fill="#22c55e"></rect>
+            ${pctNd > 0 ? `<rect x="${14 + pctOn}" y="71" width="${pctNd}" height="6" rx="3" fill="#ef4444"></rect>` : ''}
+            <rect x="${podW / 2 - 54}" y="${podH - 14}" width="108" height="20" rx="10" fill="${isOpen ? '#2563eb' : '#1e293b'}" stroke="#475569"></rect>
+            <text x="${podW / 2}" y="${podH - 1}" text-anchor="middle" fill="#f8fafc" font-size="10" font-weight="700">${isOpen ? '− Collapse Pod' : `+ Open ${pod.devices.length} Devices`}</text>
+          `;
+          pg.addEventListener('mousedown', (e) => e.stopPropagation());
+          pg.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (state.expandedPods.has(pod.podId)) state.expandedPods.delete(pod.podId);
+            else state.expandedPods.add(pod.podId);
+            renderNetworkMap();
+            fitMapToScreen();
+          });
+          nodesLayer.appendChild(pg);
+        }
+
+        let expY = 200 + podRows.length * podGapY + 26;
+        let expX = minX;
+        for (const pp of expandedHere) {
+          const { pod } = pp;
+          const cardCols = Math.min(4, pod.devices.length);
+          const cardGapX = 228;
+          const cardGapY = 114;
+          const framePad = 24;
+          const frameHeader = 44;
+          const cardRowsCount = Math.ceil(pod.devices.length / cardCols);
+          const frameW = framePad * 2 + (cardCols - 1) * cardGapX + MAP_NODE_W;
+          const frameH = frameHeader + framePad + (cardRowsCount - 1) * cardGapY + MAP_NODE_H + 16;
+
+          if (expX > minX && expX + frameW > Math.max(maxX + 400, 2600)) {
+            expX = minX;
+            expY += frameH + 40;
+          }
+
+          trackBound(expX, expY, frameW, frameH);
+          const frameG = mkSvg('g', { transform: `translate(${expX}, ${expY})` });
+          frameG.innerHTML = `
+            <rect class="flow-pod-frame" width="${frameW}" height="${frameH}"></rect>
+            <text x="18" y="27" fill="#93c5fd" font-size="13" font-weight="700">${escapeHtml(pod.title)} — ${escapeHtml(pod.subtitle)}</text>
+          `;
+          nodesLayer.appendChild(frameG);
+
+          appendLinkPath(
+            `M ${pp.x + podW / 2} ${pp.y + podH} C ${pp.x + podW / 2} ${expY - 25}, ${expX + frameW / 2} ${pp.y + podH + 25}, ${expX + frameW / 2} ${expY}`,
+            `map-link ${pod.netDownCount > 0 ? 'net-down' : 'online'}`,
+            true
+          );
+
+          pod.devices.forEach((d, i) => {
+            const c = i % cardCols;
+            const r = Math.floor(i / cardCols);
+            renderDeviceCard(d, { x: expX + framePad + c * cardGapX, y: expY + frameHeader + r * cardGapY });
+          });
+
+          expX += frameW + 38;
+        }
+
+        curClusterX = Math.max(maxX, expX) + 100;
+      } else {
+        const podsPerRow = Math.min(4, Math.max(2, Math.ceil(Math.sqrt(pods.length))));
+        const cardCols = 4;
+        const cardGapX = 222;
+        const cardGapY = 112;
+        const framePad = 20;
+        const frameHeader = 42;
+        const podBoxW = framePad * 2 + (cardCols - 1) * cardGapX + MAP_NODE_W;
+        const podBoxGapX = podBoxW + 52;
+
+        const podRowMeta = [];
+        for (let i = 0; i < pods.length; i += podsPerRow) {
+          const slice = pods.slice(i, i + podsPerRow);
+          const maxCardsInSlice = Math.max(...slice.map(p => p.devices.length));
+          const maxCardRows = Math.ceil(maxCardsInSlice / cardCols);
+          const boxH = frameHeader + (maxCardRows - 1) * cardGapY + MAP_NODE_H + 20;
+          podRowMeta.push({ pods: slice, boxH });
+        }
+
+        const totalPodsWidth = Math.min(podsPerRow, pods.length) * podBoxGapX - 52;
+        const hubX = Math.round(curClusterX + (totalPodsWidth - hubW) / 2);
+        const hubY = 48;
+        if (hubDev) renderDeviceCard(hubDev, { x: hubX, y: hubY });
+        const hubBottomY = hubDev ? (hubY + hubH) : 110;
+        const hubCenterX = Math.round(curClusterX + totalPodsWidth / 2);
+        const parentDown = hubDev?.status === 'net_down';
+
+        let curPodY = 190;
+        let prevSpineBottomY = hubBottomY;
+        const spineX = curClusterX - 28;
+        if (podRowMeta.length > 1) {
+          appendLinkPath(`M ${hubCenterX} ${hubBottomY} L ${hubCenterX} ${hubBottomY + 26} L ${spineX} ${hubBottomY + 26}`, `map-link trunk ${parentDown ? 'net-down' : 'online'}`, false);
+        }
+
+        podRowMeta.forEach((rm, rIdx) => {
+          const railY = curPodY - 24;
+          if (podRowMeta.length > 1) {
+            appendLinkPath(`M ${spineX} ${rIdx === 0 ? hubBottomY + 26 : prevSpineBottomY} L ${spineX} ${railY}`, `map-link trunk ${parentDown ? 'net-down' : 'online'}`, false);
+          } else {
+            appendLinkPath(`M ${hubCenterX} ${hubBottomY} L ${hubCenterX} ${railY}`, `map-link trunk ${parentDown ? 'net-down' : 'online'}`, false);
+          }
+
+          const rowCenters = rm.pods.map((_, cIdx) => curClusterX + cIdx * podBoxGapX + podBoxW / 2);
+          const startRailX = podRowMeta.length > 1 ? spineX : Math.min(hubCenterX, ...rowCenters);
+          appendLinkPath(`M ${startRailX} ${railY} L ${Math.max(...rowCenters)} ${railY}`, `map-link ${parentDown ? 'net-down' : 'online'}`, false);
+
+          rm.pods.forEach((pod, cIdx) => {
+            const bx = curClusterX + cIdx * podBoxGapX;
+            const by = curPodY;
+            trackBound(bx, by, podBoxW, rm.boxH);
+
+            const isDown = pod.netDownCount > 0 || parentDown;
+            appendLinkPath(`M ${bx + podBoxW / 2} ${railY} L ${bx + podBoxW / 2} ${by - 2}`, `map-link ${isDown ? 'net-down' : 'online'}`, true);
+
+            const frameG = mkSvg('g', { transform: `translate(${bx}, ${by})` });
+            frameG.innerHTML = `
+              <rect class="flow-pod-frame" width="${podBoxW}" height="${rm.boxH}"></rect>
+              <text x="16" y="26" fill="#93c5fd" font-size="13" font-weight="700">${escapeHtml(pod.title)} • ${escapeHtml(pod.subtitle)}</text>
+              <text x="${podBoxW - 16}" y="26" text-anchor="end" fill="${pod.netDownCount > 0 ? '#f87171' : '#4ade80'}" font-size="12" font-weight="700">${pod.onlineCount} Up${pod.netDownCount ? ` / ${pod.netDownCount} Net Down` : ''}${pod.offlineCount ? ` / ${pod.offlineCount} Off` : ''}</text>
+            `;
+            nodesLayer.appendChild(frameG);
+
+            pod.devices.forEach((d, i) => {
+              const c = i % cardCols;
+              const r = Math.floor(i / cardCols);
+              renderDeviceCard(d, { x: bx + framePad + c * cardGapX, y: by + frameHeader + r * cardGapY });
+            });
+          });
+
+          prevSpineBottomY = railY;
+          curPodY += rm.boxH + 56;
+        });
+
+        curClusterX += totalPodsWidth + 110;
+      }
+    };
+
+    for (const h of hubs) {
+      const kids = devices.filter(d => d.parent_device_id === h.device_id);
+      renderHubWithPods(h, kids);
+    }
+    if (orphans.length > 0) {
+      renderHubWithPods(null, orphans);
+    }
+
+    state.lastMapBounds = bounds;
+    applyMapTransform();
+    return;
+  }
+
+  const defaults = computeDefaultPositions(devices);
+  const posMap = new Map();
+  devices.forEach(d => {
+    const def = defaults.get(d.device_id);
+    posMap.set(d.device_id, {
+      x: d.pos_x !== null && d.pos_x !== undefined ? Number(d.pos_x) : def.x,
+      y: d.pos_y !== null && d.pos_y !== undefined ? Number(d.pos_y) : def.y
+    });
   });
 
+  const nodeW = MAP_NODE_W;
+  const nodeH = MAP_NODE_H;
+  const deviceById = new Map(devices.map(d => [d.device_id, d]));
+
+  const childrenByParent = new Map();
+  devices.forEach(d => {
+    if (d.parent_device_id && posMap.has(d.parent_device_id)) {
+      if (!childrenByParent.has(d.parent_device_id)) childrenByParent.set(d.parent_device_id, []);
+      childrenByParent.get(d.parent_device_id).push(d);
+    }
+  });
+
+  for (const [parentId, kids] of childrenByParent.entries()) {
+    const p1 = posMap.get(parentId);
+    const parentDev = deviceById.get(parentId);
+    const px = p1.x + nodeW / 2;
+    const py = p1.y + nodeH;
+
+    const sortedKids = [...kids].sort((a, b) => posMap.get(a.device_id).y - posMap.get(b.device_id).y || posMap.get(a.device_id).x - posMap.get(b.device_id).x);
+    const rows = [];
+    for (const k of sortedKids) {
+      const ky = posMap.get(k.device_id).y;
+      const last = rows[rows.length - 1];
+      if (last && Math.abs(last.y - ky) <= 25) last.items.push(k);
+      else rows.push({ y: ky, items: [k] });
+    }
+
+    if (rows.length === 1) {
+      const row = rows[0];
+      const railY = Math.round((py + row.y) / 2);
+      const xs = row.items.map(k => posMap.get(k.device_id).x + nodeW / 2);
+      const minX = Math.min(px, ...xs);
+      const maxX = Math.max(px, ...xs);
+      const parentDown = parentDev?.status === 'net_down';
+
+      appendLinkPath(`M ${px} ${py} L ${px} ${railY}`, `map-link trunk ${parentDown ? 'net-down' : 'online'}`, false);
+      if (maxX > minX) appendLinkPath(`M ${minX} ${railY} L ${maxX} ${railY}`, `map-link ${parentDown ? 'net-down' : 'online'}`, false);
+      for (const k of row.items) {
+        const p2 = posMap.get(k.device_id);
+        const kx = p2.x + nodeW / 2;
+        const isDown = k.status === 'net_down' || parentDown;
+        appendLinkPath(`M ${kx} ${railY} L ${kx} ${p2.y - 2}`, `map-link ${isDown ? 'net-down' : 'online'}`, true);
+      }
+    } else {
+      let spineX = px;
+      if (kids.some(k => { const cx = posMap.get(k.device_id).x; return spineX >= cx - 10 && spineX <= cx + nodeW + 10; })) {
+        spineX = Math.min(...kids.map(k => posMap.get(k.device_id).x)) - 24;
+      }
+      const firstRailY = Math.min(py + 22, rows[0].y - 26);
+      const lastRailY = rows[rows.length - 1].y - 26;
+      const parentDown = parentDev?.status === 'net_down';
+
+      const trunkPath = spineX === px
+        ? `M ${px} ${py} L ${px} ${lastRailY}`
+        : `M ${px} ${py} L ${px} ${firstRailY} L ${spineX} ${firstRailY} L ${spineX} ${lastRailY}`;
+      appendLinkPath(trunkPath, `map-link trunk ${parentDown ? 'net-down' : 'online'}`, false);
+
+      for (const row of rows) {
+        const railY = row.y - 26;
+        const rowXs = row.items.map(k => posMap.get(k.device_id).x + nodeW / 2);
+        appendLinkPath(`M ${Math.min(spineX, ...rowXs)} ${railY} L ${Math.max(spineX, ...rowXs)} ${railY}`, `map-link ${parentDown ? 'net-down' : 'online'}`, false);
+        for (const k of row.items) {
+          const p2 = posMap.get(k.device_id);
+          const kx = p2.x + nodeW / 2;
+          const isDown = k.status === 'net_down' || parentDown;
+          appendLinkPath(`M ${kx} ${railY} L ${kx} ${p2.y - 2}`, `map-link ${isDown ? 'net-down' : 'online'}`, true);
+        }
+      }
+    }
+  }
+
+  devices.forEach(d => renderDeviceCard(d, posMap.get(d.device_id)));
+  state.lastMapBounds = bounds;
   applyMapTransform();
 }
 
@@ -1196,17 +1699,23 @@ document.getElementById('map-zoom-in').onclick = () => { state.map.scale = Math.
 document.getElementById('map-zoom-out').onclick = () => { state.map.scale = Math.max(0.1, state.map.scale - 0.15); applyMapTransform(); };
 document.getElementById('map-fit-view').onclick = fitMapToScreen;
 document.getElementById('map-reset-view').onclick = () => { state.map.scale = 1; state.map.tx = 40; state.map.ty = 40; applyMapTransform(); };
-document.getElementById('map-network-filter').onchange = renderNetworkMap;
-document.getElementById('map-zone-filter').onchange = renderNetworkMap;
-document.getElementById('map-crit-filter').onchange = renderNetworkMap;
+document.getElementById('map-network-filter').onchange = () => { renderNetworkMap(); fitMapToScreen(); };
+document.getElementById('map-zone-filter').onchange = () => { renderNetworkMap(); fitMapToScreen(); };
+document.getElementById('map-crit-filter').onchange = () => { renderNetworkMap(); fitMapToScreen(); };
 
 document.getElementById('map-collapse-all').onclick = () => {
-  state.devices.forEach(d => {
-    if (state.devices.some(c => c.parent_device_id === d.device_id)) state.collapsedNodes.add(d.device_id);
-  });
+  state.mapFlowMode = 'pods';
+  state.expandedPods.clear();
+  state.collapsedNodes.clear();
   renderNetworkMap();
+  fitMapToScreen();
 };
-document.getElementById('map-expand-all').onclick = () => { state.collapsedNodes.clear(); renderNetworkMap(); };
+document.getElementById('map-expand-all').onclick = () => {
+  state.collapsedNodes.clear();
+  state.mapFlowMode = 'expanded';
+  renderNetworkMap();
+  fitMapToScreen();
+};
 
 document.getElementById('map-search-focus').addEventListener('keydown', (e) => {
   if (e.key !== 'Enter') return;
@@ -1220,14 +1729,18 @@ document.getElementById('map-search-focus').addEventListener('keydown', (e) => {
     return;
   }
   state.collapsedNodes.clear();
+  const parentId = match.parent_device_id || '__ROOT__';
+  const siblings = state.devices.filter(d => (d.parent_device_id || '__ROOT__') === parentId);
+  const pods = buildSegmentPods(siblings, parentId, 24);
+  const ownerPod = pods.find(p => p.devices.some(x => x.device_id === match.device_id));
+  if (ownerPod) state.expandedPods.add(ownerPod.podId);
   renderNetworkMap();
-  const defaults = computeDefaultPositions(getFilteredMapDevices());
-  const pos = (match.pos_x !== null && match.pos_x !== undefined) ? { x: match.pos_x, y: match.pos_y } : defaults.get(match.device_id);
+  const pos = state.lastRenderedPosMap.get(match.device_id);
   if (pos) {
     const container = document.getElementById('map-canvas-container');
-    state.map.scale = 1.1;
-    state.map.tx = Math.round(container.clientWidth / 2 - pos.x * state.map.scale - 90);
-    state.map.ty = Math.round(container.clientHeight / 2 - pos.y * state.map.scale - 40);
+    state.map.scale = 1.05;
+    state.map.tx = Math.round(container.clientWidth / 2 - (pos.x + MAP_NODE_W / 2) * state.map.scale);
+    state.map.ty = Math.round(container.clientHeight / 2 - (pos.y + MAP_NODE_H / 2) * state.map.scale);
     applyMapTransform();
   }
   selectDevice(match.device_id);
