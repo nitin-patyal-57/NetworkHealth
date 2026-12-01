@@ -163,13 +163,15 @@ function connectSSE() {
     refreshAllData();
   });
 
+  let mapRenderDebounce = null;
   es.addEventListener('device_update', (e) => {
     const { device } = JSON.parse(e.data);
     if (!device) return;
     const idx = state.devices.findIndex(d => d.device_id === device.device_id);
     if (idx >= 0) state.devices[idx] = { ...state.devices[idx], ...device };
     else state.devices.push(device);
-    renderNetworkMap();
+    clearTimeout(mapRenderDebounce);
+    mapRenderDebounce = setTimeout(() => renderNetworkMap(), 300);
     if (state.selectedDeviceId === device.device_id) populateInspector(device);
   });
 
