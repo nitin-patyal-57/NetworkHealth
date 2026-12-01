@@ -80,6 +80,10 @@
           <span>Incidents &amp; Emails</span>
           <span id="nav-alert-badge" class="badge hidden">0</span>
         </button>
+        <button class="nav-item" data-view="performance">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="M7 14l4-4 4 3 5-6"/></svg>
+          <span>Performance &amp; Raw</span>
+        </button>
         <button class="nav-item" data-view="settings">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           <span>Control &amp; Admin</span>
@@ -211,7 +215,8 @@
           <div class="map-toolbar-right">
             <button id="map-collapse-all" class="btn btn-ghost btn-sm">Collapse Leaves</button>
             <button id="map-expand-all" class="btn btn-ghost btn-sm">Expand All</button>
-            <button id="map-auto-layout" class="btn btn-ghost btn-sm">Auto-Arrange</button>
+            <button id="map-auto-layout" class="btn btn-ghost btn-sm">Auto-Flow Layout</button>
+            <button id="map-fit-view" class="btn btn-secondary btn-sm">Fit Diagram</button>
             <button id="map-zoom-out" class="btn btn-ghost btn-sm">-</button>
             <span id="map-zoom-label" class="zoom-label">100%</span>
             <button id="map-zoom-in" class="btn btn-ghost btn-sm">+</button>
@@ -232,6 +237,12 @@
                 <filter id="glow-green" x="-40%" y="-40%" width="180%" height="180%">
                   <feDropShadow dx="0" dy="0" stdDeviation="4" flood-color="#22c55e" flood-opacity="0.35"/>
                 </filter>
+                <marker id="flow-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="rgba(59, 130, 246, 0.75)"/>
+                </marker>
+                <marker id="flow-arrow-down" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#ef4444"/>
+                </marker>
               </defs>
               <rect width="100%" height="100%" fill="url(#grid-pattern)"/>
               <g id="map-viewport" transform="translate(0,0) scale(1)">
@@ -557,6 +568,73 @@
         </div>
       </section>
 
+      <!-- VIEW 5B: PERFORMANCE ANALYSIS & RAW DATE FOLDERS -->
+      <section id="view-performance" class="view-section">
+        <div class="section-header">
+          <div>
+            <h2>Device Performance &amp; Problem Analysis</h2>
+            <p>Analyzes 1-minute raw batch snapshots (100 devices/min) stored in date folders (<code>raw_data/YYYY-MM-DD/</code>) to pinpoint devices needing repair.</p>
+          </div>
+          <div class="header-actions">
+            <select id="perf-date-filter" class="select-input"><option value="">Latest Available Date</option></select>
+            <select id="perf-days-filter" class="select-input">
+              <option value="1">Selected Day (1d)</option>
+              <option value="3">Last 3 Days</option>
+              <option value="7">Last 7 Days</option>
+              <option value="30">Last 30 Days</option>
+            </select>
+            <select id="perf-grade-filter" class="select-input">
+              <option value="all">All Grades</option>
+              <option value="issues">Needs Fix + Unstable</option>
+              <option value="NEEDS_FIX">Needs Fix Only</option>
+            </select>
+            <button id="perf-refresh-btn" class="btn btn-primary">Refresh Analysis</button>
+          </div>
+        </div>
+
+        <div class="perf-kpi-grid">
+          <div class="card perf-kpi"><span class="muted small">Raw Batch Files</span><strong id="perf-stat-files">0</strong></div>
+          <div class="card perf-kpi"><span class="muted small">Samples Analyzed</span><strong id="perf-stat-samples">0</strong></div>
+          <div class="card perf-kpi offline"><span class="muted small">Continuously Failing (Fix)</span><strong id="perf-stat-fix" style="color:#f87171;">0</strong></div>
+          <div class="card perf-kpi warning"><span class="muted small">Unstable / Flapping</span><strong id="perf-stat-unstable" style="color:#fbbf24;">0</strong></div>
+          <div class="card perf-kpi online"><span class="muted small">Healthy Devices</span><strong id="perf-stat-healthy" style="color:#4ade80;">0</strong></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head-row">
+            <h3>Devices Continuously Having Problems (Fix Priority)</h3>
+            <span id="perf-raw-dir" class="mono small muted">raw_data/</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Health Grade</th>
+                  <th>Device / IP / Zone</th>
+                  <th>Availability &amp; Outages</th>
+                  <th>Flaps</th>
+                  <th>Latency (Avg / Max)</th>
+                  <th>Recommended Fix</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="perf-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head-row">
+            <h3>Raw Data Date Folders &amp; 100-Device Batch Files</h3>
+            <select id="raw-dates-select" class="select-input"><option value="">Select Date Folder...</option></select>
+          </div>
+          <div class="raw-browser-grid">
+            <div id="raw-files-list" class="raw-files-list"></div>
+            <pre id="raw-file-preview" class="raw-preview">Select a raw batch file on the left to inspect its recorded 100-device JSON snapshot.</pre>
+          </div>
+        </div>
+      </section>
+
       <!-- VIEW 6: CONTROL, SMTP, RBAC & AUDIT LOGS -->
       <section id="view-settings" class="view-section">
         <div class="section-header">
@@ -599,8 +677,12 @@
             <form id="monitor-settings-form">
               <div class="form-group"><label>Company / Plant Name</label><input type="text" id="set-company-name" /></div>
               <div class="form-row">
-                <div class="form-group"><label>Sweep Interval (seconds)</label><input type="number" id="set-interval" min="5" max="3600" /></div>
-                <div class="form-group"><label>Parallel Check Workers (800+ devices)</label><input type="number" id="set-concurrency" min="5" max="150" /></div>
+                <div class="form-group"><label>Cycle Interval (seconds, 60=1m)</label><input type="number" id="set-interval" min="15" max="3600" /></div>
+                <div class="form-group"><label>Parallel Check Workers</label><input type="number" id="set-concurrency" min="5" max="150" /></div>
+              </div>
+              <div class="form-row">
+                <div class="form-group"><label>Batch Size Per Minute (devices)</label><input type="number" id="set-batch-size" min="10" max="1000" /></div>
+                <div class="form-group"><label>Raw Date Folder Retention (days)</label><input type="number" id="set-raw-retention" min="1" max="365" /></div>
               </div>
               <div class="form-row">
                 <div class="form-group"><label>Ping Timeout (ms)</label><input type="number" id="set-timeout" min="500" max="10000" /></div>

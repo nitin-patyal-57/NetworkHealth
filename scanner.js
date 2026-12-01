@@ -7,6 +7,7 @@ const { run, get, all } = require('./database');
 const { sendAlertEmail } = require('./emailer');
 const { broadcast } = require('./events');
 const { lookupMacVendor, pollSnmpDevice, discoverRouterViaSnmp } = require('./snmp');
+const { saveRawBatch, pruneOldRawFolders } = require('./rawStorage');
 
 function isWindows() {
   return process.platform === 'win32';
@@ -481,20 +482,6 @@ async function dispatchDeviceEmail(device, alertType, { title, severityLabel, co
   }
 }
 
-async function handleDeviceTransition(device, { alive, ms, issueReason }, settingsCache = null) {
-  const settings = settingsCache || await getSettingsMap();
-  const now = new Date().toISOString();
-
-  if (isInMaintenance(device)) {
-    await run(
-      "UPDATE devices SET status='maintenance', response_ms=?, updated_at=? WHERE device_id=?",
-      [alive ? ms : 0, now, device.device_id]
-    );
-    const updated = await get('SELECT * FROM devices WHERE device_id = ?', [device.device_id]);
-    broadcast('device_update', { device: updated });
-    return { deviceId: device.device_id, status: 'maintenance', ms: alive ? ms : 0 };
-  }
-
 function isWithinShiftHours(settings) {
   const start = parseInt(settings.shift_start_hour ?? '9', 10);
   const end = parseInt(settings.shift_end_hour ?? '19', 10);
@@ -509,6 +496,20 @@ function shouldAlertForDevice(device, settings) {
   if (mode === 'business_hours') return isWithinShiftHours(settings);
   return true;
 }
+
+async function handleDeviceTransition(device, { alive, ms, issueReason }, settingsCache = null) {
+  const settings = settingsCache || await getSettingsMap();
+  const now = new Date().toISOString();
+
+  if (isInMaintenance(device)) {
+    await run(
+      "UPDATE devices SET status='maintenance', response_ms=?, updated_at=? WHERE device_id=?",
+      [alive ? ms : 0, now, device.device_id]
+    );
+    const updated = await get('SELECT * FROM devices WHERE device_id = ?', [device.device_id]);
+    broadcast('device_update', { device: updated });
+    return { deviceId: device.device_id, status: 'maintenance', ms: alive ? ms : 0, alive: true, issueReason: '', updatedDevice: updated };
+  }
 
   const totalChecks = (device.uptime_checks || 0) + 1;
   const totalSuccess = (device.uptime_success || 0) + (alive ? 1 : 0);
@@ -602,7 +603,7 @@ function shouldAlertForDevice(device, settings) {
       );
     }
 
-    return { deviceId: device.device_id, status: 'online', ms };
+    return { deviceId: device.device_id, status: 'online', ms, alive: true, issueReason: '', updatedDevice };
   }
 
   // Failed check -> flap protection via failure_threshold
@@ -682,7 +683,7 @@ function shouldAlertForDevice(device, settings) {
     }
   }
 
-  return { deviceId: device.device_id, status: newStatus, ms: 0 };
+  return { deviceId: device.device_id, status: newStatus, ms: 0, alive: false, issueReason: issueReason || '', updatedDevice };
 }
 
 async function sendWebhookNotification(settings, { title, message, severity }) {
@@ -791,29 +792,112 @@ async function checkDevice(device, settingsCache = null) {
 }
 
 /**
- * Parallel monitoring sweep across 800+ devices + automatic escalation check
+ * 1-minute round-robin monitoring sweep: checks 100 devices per minute (loops across 800+ devices
+ * every ~8-9 minutes), saves raw snapshots into raw_data/YYYY-MM-DD/, and runs escalations.
  */
-async function runMonitoringSweep() {
+async function runMonitoringSweep({ fullSweep = false } = {}) {
   const settings = await getSettingsMap();
-  if (settings.monitoring_paused === 'true') {
+  if (!fullSweep && settings.monitoring_paused === 'true') {
     return { checked: 0, paused: true };
   }
-  const concurrency = Math.max(5, Math.min(150, parseInt(settings.check_concurrency || '60', 10)));
-  const devices = await all('SELECT * FROM devices WHERE is_monitored = 1');
 
-  await runWithConcurrency(devices, concurrency, async (d) => {
+  const concurrency = Math.max(5, Math.min(150, parseInt(settings.check_concurrency || '60', 10)));
+  const batchSize = Math.max(10, Math.min(1000, parseInt(settings.batch_size_per_minute || '100', 10)));
+  const allDevices = await all('SELECT * FROM devices WHERE is_monitored = 1 ORDER BY ip_address ASC, device_id ASC');
+  const totalMonitored = allDevices.length;
+
+  if (totalMonitored === 0) {
+    return { checked: 0, totalMonitored: 0, batchIndex: 1, totalBatches: 1 };
+  }
+
+  let targetDevices = allDevices;
+  let offsetStart = 0;
+  let batchIndex = 1;
+  let totalBatches = 1;
+
+  if (!fullSweep && totalMonitored > batchSize) {
+    totalBatches = Math.ceil(totalMonitored / batchSize);
+    let cursor = parseInt(settings.raw_data_cursor || '0', 10) || 0;
+    if (cursor < 0 || cursor >= totalMonitored) cursor = 0;
+
+    offsetStart = cursor;
+    batchIndex = Math.floor(cursor / batchSize) + 1;
+    targetDevices = allDevices.slice(cursor, cursor + batchSize);
+
+    const nextCursor = (cursor + batchSize >= totalMonitored) ? 0 : (cursor + batchSize);
+    await run(
+      "INSERT INTO settings (key, value) VALUES ('raw_data_cursor', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+      [String(nextCursor)]
+    );
+  }
+
+  const rawRecords = [];
+  await runWithConcurrency(targetDevices, concurrency, async (d, idx) => {
     try {
-      await checkDevice(d, settings);
+      const res = await checkDevice(d, settings);
+      const dev = res.updatedDevice || d;
+      rawRecords[idx] = {
+        device_id: dev.device_id,
+        name: dev.name,
+        ip_address: dev.ip_address,
+        type: dev.type,
+        zone: dev.zone || 'General',
+        criticality: dev.criticality || 'normal',
+        status: res.status,
+        alive: Boolean(res.alive),
+        response_ms: res.ms || 0,
+        check_port: dev.check_port || 0,
+        http_status: dev.http_status || 0,
+        cpu_percent: dev.cpu_percent ?? null,
+        ram_percent: dev.ram_percent ?? null,
+        bw_in_kbps: dev.bw_in_kbps || 0,
+        bw_out_kbps: dev.bw_out_kbps || 0,
+        issue_reason: res.issueReason || '',
+        mac_address: dev.mac_address || '',
+        vendor: dev.vendor || '',
+        parent_device_id: dev.parent_device_id || '',
+        owner_name: dev.owner_name || '',
+        alert_email: dev.alert_email || '',
+        checked_at: new Date().toISOString()
+      };
     } catch (e) {
       console.error(`Check error (${d.ip_address}):`, e.message);
     }
   });
 
+  const cleanRecords = rawRecords.filter(Boolean);
+  let savedFile = null;
+  if (cleanRecords.length > 0) {
+    savedFile = saveRawBatch({
+      batchIndex,
+      totalBatches,
+      totalMonitored,
+      offsetStart,
+      devices: cleanRecords
+    });
+    broadcast('batch_saved', {
+      dateStr: savedFile.dateStr,
+      fileName: savedFile.fileName,
+      batchIndex,
+      totalBatches,
+      count: cleanRecords.length,
+      totalMonitored
+    });
+  }
+
   if (settings.escalation_enabled === 'true') {
     await checkEscalations(settings);
   }
   await pruneOldMetrics();
-  return { checked: devices.length };
+  pruneOldRawFolders(parseInt(settings.raw_data_retention_days || '30', 10));
+
+  return {
+    checked: cleanRecords.length,
+    totalMonitored,
+    batchIndex,
+    totalBatches,
+    rawFile: savedFile ? `${savedFile.dateStr}/${savedFile.fileName}` : ''
+  };
 }
 
 async function checkEscalations(settingsCache = null) {

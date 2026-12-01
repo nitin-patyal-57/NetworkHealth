@@ -126,7 +126,7 @@ async function enterApp() {
   await refreshAllData();
   connectSSE();
   updateNotifyButton();
-  setInterval(() => { refreshAllData(); }, 20000);
+  setInterval(() => { refreshAllData(); }, 60000);
 }
 
 function connectSSE() {
@@ -197,6 +197,14 @@ function connectSSE() {
   es.addEventListener('monitoring_state', (e) => {
     const { paused } = JSON.parse(e.data);
     applyMonitoringStateUI(Boolean(paused));
+  });
+
+  es.addEventListener('batch_saved', () => {
+    refreshAllData();
+    const perfSection = document.getElementById('view-performance');
+    if (perfSection && perfSection.classList.contains('active')) {
+      loadPerformanceAnalysis();
+    }
   });
 
   es.addEventListener('scan_complete', (e) => {
@@ -363,8 +371,10 @@ async function loadSettings() {
   document.getElementById('set-smtp-pass').value = '';
   document.getElementById('set-smtp-from').value = state.settings.smtp_from || '';
   document.getElementById('set-company-name').value = state.settings.company_name || 'Company Enterprise Network';
-  document.getElementById('set-interval').value = state.settings.monitoring_interval || '30';
+  document.getElementById('set-interval').value = state.settings.monitoring_interval || '60';
   document.getElementById('set-concurrency').value = state.settings.check_concurrency || '40';
+  document.getElementById('set-batch-size').value = state.settings.batch_size_per_minute || '100';
+  document.getElementById('set-raw-retention').value = state.settings.raw_data_retention_days || '30';
   document.getElementById('set-timeout').value = state.settings.ping_timeout || '2000';
   document.getElementById('set-slow-ms').value = state.settings.slow_threshold_ms || '350';
   document.getElementById('set-default-esc-email').value = state.settings.default_escalation_email || '';
@@ -415,6 +425,7 @@ function switchView(viewName) {
   document.querySelectorAll('.view-section').forEach(s => s.classList.toggle('active', s.id === `view-${viewName}`));
   if (viewName === 'map') renderNetworkMap();
   if (viewName === 'alerts') loadAlerts();
+  if (viewName === 'performance') loadPerformanceAnalysis();
 }
 document.querySelectorAll('.nav-item').forEach(btn => btn.addEventListener('click', () => switchView(btn.dataset.view)));
 
@@ -531,6 +542,9 @@ function getFilteredMapDevices() {
 
 function computeDefaultPositions(devices) {
   const placed = new Map();
+  const count = devices.length;
+  if (count === 0) return placed;
+
   const byId = new Map(devices.map(d => [d.device_id, d]));
   const roots = devices.filter(d => !d.parent_device_id || !byId.has(d.parent_device_id));
   const childrenMap = new Map();
@@ -541,28 +555,131 @@ function computeDefaultPositions(devices) {
     }
   }
 
-  let cursorX = 60;
-  function layoutTree(node, depth) {
-    const kids = childrenMap.get(node.device_id) || [];
-    const y = 60 + depth * 145;
-    if (kids.length === 0) {
-      placed.set(node.device_id, { x: cursorX, y });
-      cursorX += 205;
-      return cursorX - 205;
+  // Adaptive diagram layout based on total device count:
+  // - Small fleets (<= 16): horizontal hierarchical tree
+  // - Medium fleets (17..80): hybrid tree + 4-column leaf grids under each router/switch
+  // - Large fleets (> 80, e.g. 800+): compact zone/parent cluster flow grids (8 columns per cluster)
+  const gapX = 205;
+  const gapY = 125;
+
+  if (count <= 16) {
+    let cursorX = 60;
+    function layoutTree(node, depth) {
+      const kids = childrenMap.get(node.device_id) || [];
+      const y = 60 + depth * 145;
+      if (kids.length === 0) {
+        placed.set(node.device_id, { x: cursorX, y });
+        cursorX += gapX;
+        return cursorX - gapX;
+      }
+      const kidXs = kids.map(k => layoutTree(k, depth + 1));
+      const avgX = (kidXs[0] + kidXs[kidXs.length - 1]) / 2;
+      placed.set(node.device_id, { x: avgX, y });
+      return avgX;
     }
-    const kidXs = kids.map(k => layoutTree(k, depth + 1));
-    const avgX = (kidXs[0] + kidXs[kidXs.length - 1]) / 2;
-    placed.set(node.device_id, { x: avgX, y });
-    return avgX;
+    roots.forEach(r => { layoutTree(r, 0); cursorX += 40; });
+  } else {
+    const leafCols = count <= 80 ? 4 : 8;
+    let cursorX = 60;
+
+    function layoutCluster(node, depth) {
+      const kids = childrenMap.get(node.device_id) || [];
+      const y = 60 + depth * 140;
+      const branchKids = kids.filter(k => (childrenMap.get(k.device_id) || []).length > 0);
+      const leafKids = kids.filter(k => (childrenMap.get(k.device_id) || []).length === 0);
+
+      if (kids.length === 0) {
+        placed.set(node.device_id, { x: cursorX, y });
+        cursorX += gapX;
+        return { centerX: cursorX - gapX, maxY: y };
+      }
+
+      const startX = cursorX;
+      let maxBranchY = y;
+      if (branchKids.length > 0) {
+        branchKids.forEach(bk => {
+          const res = layoutCluster(bk, depth + 1);
+          if (res.maxY > maxBranchY) maxBranchY = res.maxY;
+        });
+      }
+
+      if (leafKids.length > 0) {
+        const cols = Math.min(leafCols, leafKids.length);
+        const gridStartX = branchKids.length > 0 ? cursorX + 20 : startX;
+        const leafStartY = branchKids.length > 0 ? maxBranchY + 135 : y + 135;
+        leafKids.forEach((lk, idx) => {
+          const col = idx % cols;
+          const row = Math.floor(idx / cols);
+          placed.set(lk.device_id, { x: gridStartX + col * gapX, y: leafStartY + row * gapY });
+        });
+        cursorX = Math.max(cursorX, gridStartX + cols * gapX);
+      }
+
+      const spanEndX = Math.max(startX, cursorX - gapX);
+      const centerX = Math.round((startX + spanEndX) / 2);
+      placed.set(node.device_id, { x: centerX, y });
+      return { centerX, maxY: maxBranchY };
+    }
+
+    // Separate hierarchy hubs from standalone unparented devices so 800 orphan nodes still stack into Zone grids cleanly
+    const hierarchyRoots = roots.filter(r => (childrenMap.get(r.device_id) || []).length > 0);
+    const orphanRoots = roots.filter(r => (childrenMap.get(r.device_id) || []).length === 0);
+
+    hierarchyRoots.forEach(r => { layoutCluster(r, 0); cursorX += 60; });
+
+    if (orphanRoots.length > 0) {
+      const byZone = new Map();
+      for (const d of orphanRoots) {
+        const z = d.zone || 'General';
+        if (!byZone.has(z)) byZone.set(z, []);
+        byZone.get(z).push(d);
+      }
+      let gridY = hierarchyRoots.length > 0 ? Math.max(...Array.from(placed.values()).map(p => p.y), 60) + 170 : 60;
+      const cols = count <= 80 ? 5 : 8;
+      for (const [, list] of byZone.entries()) {
+        list.forEach((d, idx) => {
+          placed.set(d.device_id, {
+            x: 60 + (idx % cols) * gapX,
+            y: gridY + Math.floor(idx / cols) * gapY
+          });
+        });
+        gridY += (Math.ceil(list.length / cols)) * gapY + 60;
+      }
+    }
   }
 
-  roots.forEach(r => { layoutTree(r, 0); cursorX += 30; });
   devices.forEach((d, idx) => {
     if (!placed.has(d.device_id)) {
-      placed.set(d.device_id, { x: 60 + (idx % 8) * 205, y: 60 + Math.floor(idx / 8) * 140 });
+      placed.set(d.device_id, { x: 60 + (idx % 8) * gapX, y: 60 + Math.floor(idx / 8) * gapY });
     }
   });
   return placed;
+}
+
+function fitMapToScreen() {
+  const devices = getFilteredMapDevices();
+  if (devices.length === 0) return;
+  const container = document.getElementById('map-canvas-container');
+  const defaults = computeDefaultPositions(devices);
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  devices.forEach(d => {
+    const def = defaults.get(d.device_id);
+    const x = d.pos_x !== null && d.pos_x !== undefined ? Number(d.pos_x) : def.x;
+    const y = d.pos_y !== null && d.pos_y !== undefined ? Number(d.pos_y) : def.y;
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x + 180 > maxX) maxX = x + 180;
+    if (y + 76 > maxY) maxY = y + 76;
+  });
+  const cw = Math.max(300, container.clientWidth || 900);
+  const ch = Math.max(250, container.clientHeight || 600);
+  const bw = Math.max(200, maxX - minX + 80);
+  const bh = Math.max(120, maxY - minY + 80);
+  const scale = Math.min(1.1, Math.max(0.12, Math.min(cw / bw, ch / bh)));
+  state.map.scale = Number(scale.toFixed(2));
+  state.map.tx = Math.round((cw - (maxX - minX) * state.map.scale) / 2 - minX * state.map.scale);
+  state.map.ty = Math.round((ch - (maxY - minY) * state.map.scale) / 2 - minY * state.map.scale);
+  applyMapTransform();
 }
 
 function renderNetworkMap() {
@@ -613,6 +730,7 @@ function renderNetworkMap() {
       const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
       path.setAttribute('d', `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`);
       path.setAttribute('class', `map-link ${isDown ? 'offline' : 'online'}`);
+      path.setAttribute('marker-end', isDown ? 'url(#flow-arrow-down)' : 'url(#flow-arrow)');
       linksLayer.appendChild(path);
     }
   });
@@ -721,12 +839,13 @@ window.addEventListener('mouseup', async () => {
 });
 mapSvg.addEventListener('wheel', (e) => {
   e.preventDefault();
-  state.map.scale = Math.min(2.2, Math.max(0.3, state.map.scale * (e.deltaY < 0 ? 1.1 : 0.9)));
+  state.map.scale = Math.min(2.2, Math.max(0.1, state.map.scale * (e.deltaY < 0 ? 1.1 : 0.9)));
   applyMapTransform();
 }, { passive: false });
 
 document.getElementById('map-zoom-in').onclick = () => { state.map.scale = Math.min(2.2, state.map.scale + 0.15); applyMapTransform(); };
-document.getElementById('map-zoom-out').onclick = () => { state.map.scale = Math.max(0.3, state.map.scale - 0.15); applyMapTransform(); };
+document.getElementById('map-zoom-out').onclick = () => { state.map.scale = Math.max(0.1, state.map.scale - 0.15); applyMapTransform(); };
+document.getElementById('map-fit-view').onclick = fitMapToScreen;
 document.getElementById('map-reset-view').onclick = () => { state.map.scale = 1; state.map.tx = 40; state.map.ty = 40; applyMapTransform(); };
 document.getElementById('map-network-filter').onchange = renderNetworkMap;
 document.getElementById('map-zone-filter').onchange = renderNetworkMap;
@@ -775,6 +894,7 @@ document.getElementById('map-auto-layout').onclick = async () => {
     positions.push({ device_id: d.device_id, pos_x: p.x, pos_y: p.y });
   });
   renderNetworkMap();
+  fitMapToScreen();
   try { await api('/api/devices/positions/batch', { method: 'PUT', body: JSON.stringify({ positions }) }); } catch {}
 };
 
@@ -1305,6 +1425,8 @@ document.getElementById('monitor-settings-form').onsubmit = async (e) => {
         company_name: document.getElementById('set-company-name').value,
         monitoring_interval: document.getElementById('set-interval').value,
         check_concurrency: document.getElementById('set-concurrency').value,
+        batch_size_per_minute: document.getElementById('set-batch-size').value,
+        raw_data_retention_days: document.getElementById('set-raw-retention').value,
         ping_timeout: document.getElementById('set-timeout').value,
         slow_threshold_ms: document.getElementById('set-slow-ms').value,
         default_escalation_email: document.getElementById('set-default-esc-email').value,
@@ -1529,5 +1651,125 @@ document.getElementById('logout-btn').onclick = async () => {
   if (state.eventSource) state.eventSource.close();
   location.reload();
 };
+
+// ---------------- Performance Analysis & Raw Date Folder Browser ----------------
+state.perfData = null;
+
+async function loadPerformanceAnalysis() {
+  try {
+    const dateFilter = document.getElementById('perf-date-filter');
+    const daysFilter = document.getElementById('perf-days-filter');
+    const qs = new URLSearchParams();
+    if (dateFilter.value) qs.set('date', dateFilter.value);
+    if (daysFilter.value) qs.set('days', daysFilter.value);
+
+    const data = await api(`/api/analytics/performance?${qs.toString()}`);
+    state.perfData = data;
+
+    document.getElementById('perf-stat-files').textContent = data.totalFilesAnalyzed || 0;
+    document.getElementById('perf-stat-samples').textContent = data.totalSamplesAnalyzed || 0;
+    document.getElementById('perf-stat-fix').textContent = data.needsFixCount || 0;
+    document.getElementById('perf-stat-unstable').textContent = data.unstableCount || 0;
+    document.getElementById('perf-stat-healthy').textContent = data.healthyCount || 0;
+    document.getElementById('perf-raw-dir').textContent = data.baseDir || 'raw_data/';
+
+    const avail = data.availableDates || [];
+    const curDate = dateFilter.value;
+    dateFilter.innerHTML = `<option value="">Latest Available Date</option>` +
+      avail.map(d => `<option value="${escapeHtml(d)}">${escapeHtml(d)}</option>`).join('');
+    if (curDate && avail.includes(curDate)) dateFilter.value = curDate;
+
+    const rawSelect = document.getElementById('raw-dates-select');
+    const curRawDate = rawSelect.value;
+    rawSelect.innerHTML = `<option value="">Select Date Folder...</option>` +
+      avail.map(d => `<option value="${escapeHtml(d)}">${escapeHtml(d)}</option>`).join('');
+    const targetRawDate = (curRawDate && avail.includes(curRawDate)) ? curRawDate : (avail[0] || '');
+    if (targetRawDate) {
+      rawSelect.value = targetRawDate;
+      loadRawFiles(targetRawDate);
+    } else {
+      document.getElementById('raw-files-list').innerHTML = '<div class="muted small">No raw date folders saved yet. Wait up to 1 minute for the first batch.</div>';
+    }
+
+    renderPerformanceTable();
+  } catch (err) {
+    console.error('Performance load failed:', err);
+  }
+}
+
+function renderPerformanceTable() {
+  const tbody = document.getElementById('perf-tbody');
+  const data = state.perfData;
+  if (!data || !data.devices || data.devices.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="7" class="muted">No raw batch samples recorded yet. Batch snapshots save every 1 minute into <code>raw_data/YYYY-MM-DD/</code>.</td></tr>';
+    return;
+  }
+  const gradeFilter = document.getElementById('perf-grade-filter').value;
+  let rows = data.devices;
+  if (gradeFilter === 'issues') rows = rows.filter(d => d.healthGrade !== 'HEALTHY');
+  else if (gradeFilter === 'NEEDS_FIX') rows = rows.filter(d => d.healthGrade === 'NEEDS_FIX');
+
+  if (rows.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="7" class="muted">No devices match this filter — fleet is healthy!</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = rows.slice(0, 200).map(d => `
+    <tr>
+      <td><span class="health-badge ${escapeHtml(d.healthGrade)}">${escapeHtml(d.healthGrade.replace('_', ' '))}</span><div class="muted small">Score ${d.problemScore}</div></td>
+      <td><strong>${escapeHtml(d.name)}</strong><div class="mono small muted">${escapeHtml(d.ip_address)} • ${escapeHtml(d.zone || 'General')}</div></td>
+      <td><strong>${d.availabilityPct}%</strong> <span class="muted small">(${d.onlineCount}/${d.samples} up)</span><div class="small" style="color:${d.downCount > 0 ? '#f87171' : '#94a3b8'}">${d.downCount} down, ${d.slowCount} slow, ${d.standbyCount} off</div></td>
+      <td>${d.flapCount}</td>
+      <td>${d.avgMs} ms / <strong>${d.maxMs} ms</strong></td>
+      <td class="small">${escapeHtml(d.recommendation)}</td>
+      <td><button class="btn btn-ghost btn-sm" onclick="locateAlertDevice('${d.device_id}')">Locate</button></td>
+    </tr>
+  `).join('');
+}
+
+async function loadRawFiles(dateStr) {
+  const listEl = document.getElementById('raw-files-list');
+  if (!dateStr) { listEl.innerHTML = ''; return; }
+  try {
+    const files = await api(`/api/raw-data/files?date=${encodeURIComponent(dateStr)}`);
+    if (!files.length) {
+      listEl.innerHTML = '<div class="muted small">No batch files in this folder yet.</div>';
+      return;
+    }
+    listEl.innerHTML = files.map((f, idx) => `
+      <button type="button" class="raw-file-item ${idx === 0 ? 'active' : ''}" data-date="${escapeHtml(dateStr)}" data-file="${escapeHtml(f.name)}">
+        <span class="mono">${escapeHtml(f.name)}</span>
+        <span class="muted">${f.sizeKb} KB</span>
+      </button>
+    `).join('');
+    listEl.querySelectorAll('.raw-file-item').forEach(btn => {
+      btn.onclick = () => {
+        listEl.querySelectorAll('.raw-file-item').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        viewRawFile(btn.dataset.date, btn.dataset.file);
+      };
+    });
+    viewRawFile(dateStr, files[0].name);
+  } catch (err) {
+    listEl.innerHTML = `<div class="muted small">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function viewRawFile(dateStr, fileName) {
+  const preview = document.getElementById('raw-file-preview');
+  preview.textContent = 'Loading batch snapshot...';
+  try {
+    const json = await api(`/api/raw-data/file?date=${encodeURIComponent(dateStr)}&name=${encodeURIComponent(fileName)}`);
+    preview.textContent = JSON.stringify(json, null, 2);
+  } catch (err) {
+    preview.textContent = `Error: ${err.message}`;
+  }
+}
+
+document.getElementById('perf-date-filter').onchange = loadPerformanceAnalysis;
+document.getElementById('perf-days-filter').onchange = loadPerformanceAnalysis;
+document.getElementById('perf-grade-filter').onchange = renderPerformanceTable;
+document.getElementById('perf-refresh-btn').onclick = loadPerformanceAnalysis;
+document.getElementById('raw-dates-select').onchange = (e) => loadRawFiles(e.target.value);
 
 checkAuth();

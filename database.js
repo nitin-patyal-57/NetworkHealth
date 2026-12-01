@@ -273,8 +273,11 @@ async function init() {
 
   // Enterprise default settings
   const defaultSettings = {
-    'monitoring_interval': '30',
+    'monitoring_interval': '60',
     'monitoring_paused': 'false',
+    'batch_size_per_minute': '100',
+    'raw_data_cursor': '0',
+    'raw_data_retention_days': '30',
     'ping_timeout': '1500',
     'check_concurrency': '60',
     'subnet_to_scan': '192.168.1.0/24',

@@ -4,5 +4,6 @@ data.db-wal
 data.db-shm
 .env
 logs/
+raw_data/
 *.log
 .DS_Store

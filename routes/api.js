@@ -21,6 +21,7 @@ const {
 } = require('../scanner');
 const { sendTestEmail, resetTransporter } = require('../emailer');
 const { lookupMacVendor, pollSnmpDevice } = require('../snmp');
+const { listRawDates, listRawFilesForDate, readRawFile, analyzePerformance } = require('../rawStorage');
 
 let activeScanRunning = false;
 
@@ -623,10 +624,10 @@ router.post('/devices/apply-policy', requireOperator, async (req, res) => {
   }
 });
 
-// Parallel health check across all 500+ monitored devices
+// Parallel health check across all monitored devices (full fleet on-demand)
 router.post('/devices/check-all', requireOperator, async (req, res) => {
   try {
-    const summary = await runMonitoringSweep();
+    const summary = await runMonitoringSweep({ fullSweep: true });
     await logAudit(req, 'CHECK_ALL_DEVICES', 'fleet', `Checked ${summary.checked} devices in parallel`);
     res.json({ ok: true, data: summary });
   } catch (err) {
@@ -960,6 +961,46 @@ router.post('/system/monitoring-control', requireOperator, async (req, res) => {
     res.json({ ok: true, data: { paused } });
   } catch (err) {
     res.status(500).json({ ok: false, error: { code: 'SERVER_ERROR', message: err.message } });
+  }
+});
+
+// Performance & Problem-Device Analysis from stored raw_data/YYYY-MM-DD/ snapshots
+router.get('/analytics/performance', async (req, res) => {
+  try {
+    const { date = '', days = '1' } = req.query;
+    const settings = await getSettingsMap();
+    const slowThresholdMs = parseInt(settings.slow_threshold_ms || '350', 10);
+    const analysis = analyzePerformance({ date, days: parseInt(days, 10) || 1, slowThresholdMs });
+    res.json({ ok: true, data: analysis });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: { code: 'ANALYSIS_ERROR', message: err.message } });
+  }
+});
+
+// Browse raw_data date folders & snapshot files
+router.get('/raw-data/dates', (req, res) => {
+  try {
+    res.json({ ok: true, data: listRawDates() });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: { code: 'RAW_DATA_ERROR', message: err.message } });
+  }
+});
+
+router.get('/raw-data/files', (req, res) => {
+  try {
+    const { date = '' } = req.query;
+    res.json({ ok: true, data: listRawFilesForDate(date) });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: { code: 'RAW_DATA_ERROR', message: err.message } });
+  }
+});
+
+router.get('/raw-data/file', (req, res) => {
+  try {
+    const { date = '', name = '' } = req.query;
+    res.json({ ok: true, data: readRawFile(date, name) });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: { code: 'RAW_DATA_ERROR', message: err.message } });
   }
 });
 

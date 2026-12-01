@@ -51,14 +51,14 @@ let lanWatcherTimer = null;
 async function startMonitoring() {
   const { runMonitoringSweep, syncAttachedNetworks, getSettingsMap } = require('./scanner');
 
-  // 24x7 Health Sweep Loop
+  // 1-Minute Round-Robin Health Sweep Loop (100 devices per minute -> full 800+ cycle every ~8m)
   async function monitorTick() {
-    let intervalSec = 30;
+    let intervalSec = 60;
     try {
       const settings = await getSettingsMap();
-      intervalSec = Math.max(5, parseInt(settings.monitoring_interval || '30', 10) || 30);
+      intervalSec = Math.max(15, parseInt(settings.monitoring_interval || '60', 10) || 60);
       if (settings.monitoring_paused !== 'true') {
-        await runMonitoringSweep();
+        await runMonitoringSweep({ fullSweep: false });
       }
     } catch (e) {
       console.error('Monitoring sweep error:', e.message);
@@ -67,7 +67,7 @@ async function startMonitoring() {
     }
   }
 
-  // 24x7 Plug-and-Play LAN Attach & Periodic Discovery Loop (every 12s)
+  // 1-Minute LAN Interface Watcher (checks for newly attached Ethernet/LAN without second-by-second polling)
   async function lanWatchTick() {
     try {
       const settings = await getSettingsMap();
@@ -79,13 +79,13 @@ async function startMonitoring() {
     } catch (e) {
       console.error('LAN watcher error:', e.message);
     } finally {
-      lanWatcherTimer = setTimeout(lanWatchTick, 12000);
+      lanWatcherTimer = setTimeout(lanWatchTick, 60000);
     }
   }
 
-  // Run initial LAN attach detection almost immediately on boot, then health sweep
-  lanWatcherTimer = setTimeout(lanWatchTick, 1500);
-  monitoringTimer = setTimeout(monitorTick, 5000);
+  // Run initial LAN attach check 3s after boot, then every 60s
+  lanWatcherTimer = setTimeout(lanWatchTick, 3000);
+  monitoringTimer = setTimeout(monitorTick, 10000);
 }
 
 // Harden against transient network exceptions during 24x7 operation
