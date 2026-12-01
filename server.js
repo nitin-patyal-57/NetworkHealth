@@ -57,7 +57,9 @@ async function startMonitoring() {
     try {
       const settings = await getSettingsMap();
       intervalSec = Math.max(5, parseInt(settings.monitoring_interval || '30', 10) || 30);
-      await runMonitoringSweep();
+      if (settings.monitoring_paused !== 'true') {
+        await runMonitoringSweep();
+      }
     } catch (e) {
       console.error('Monitoring sweep error:', e.message);
     } finally {
@@ -68,7 +70,10 @@ async function startMonitoring() {
   // 24x7 Plug-and-Play LAN Attach & Periodic Discovery Loop (every 12s)
   async function lanWatchTick() {
     try {
-      await syncAttachedNetworks({ forceRescan: false });
+      const settings = await getSettingsMap();
+      if (settings.monitoring_paused !== 'true') {
+        await syncAttachedNetworks({ forceRescan: false });
+      }
       // Keep scan_logs pruned for multi-month 24x7 uptime
       await run('DELETE FROM scan_logs WHERE scan_id NOT IN (SELECT scan_id FROM scan_logs ORDER BY scanned_at DESC LIMIT 500)');
     } catch (e) {

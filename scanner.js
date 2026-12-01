@@ -92,8 +92,8 @@ async function detectLocalNetworks() {
       if (addr.family === 'IPv4' && !addr.internal) {
         if (addr.address.startsWith('169.254.') || addr.address === '0.0.0.0') continue;
         const bits = netmaskToCidrBits(addr.netmask);
-        // Cap auto-detected broadcast scan size at /22 (1022 hosts) if OS uses huge virtual mask
-        const scanBits = Math.max(bits, 22);
+        // Cap auto-detected broadcast scan size at /21 (2,046 hosts) for 800+ device company LANs
+        const scanBits = Math.max(bits, 21);
         const ipInt = ipToInt(addr.address);
         const mask = (~0 << (32 - scanBits)) >>> 0;
         const networkInt = (ipInt & mask) >>> 0;
@@ -791,11 +791,14 @@ async function checkDevice(device, settingsCache = null) {
 }
 
 /**
- * Parallel monitoring sweep across all 500+ devices + automatic escalation check
+ * Parallel monitoring sweep across 800+ devices + automatic escalation check
  */
 async function runMonitoringSweep() {
   const settings = await getSettingsMap();
-  const concurrency = Math.max(5, Math.min(100, parseInt(settings.check_concurrency || '40', 10)));
+  if (settings.monitoring_paused === 'true') {
+    return { checked: 0, paused: true };
+  }
+  const concurrency = Math.max(5, Math.min(150, parseInt(settings.check_concurrency || '60', 10)));
   const devices = await all('SELECT * FROM devices WHERE is_monitored = 1');
 
   await runWithConcurrency(devices, concurrency, async (d) => {
@@ -859,12 +862,10 @@ async function checkEscalations(settingsCache = null) {
 
 async function pruneOldMetrics() {
   try {
-    await run(`
-      DELETE FROM device_metrics
-      WHERE metric_id NOT IN (
-        SELECT metric_id FROM device_metrics ORDER BY recorded_at DESC LIMIT 30000
-      )
-    `);
+    const maxRow = await get('SELECT MAX(metric_id) AS m FROM device_metrics');
+    if (maxRow && maxRow.m > 50000) {
+      await run('DELETE FROM device_metrics WHERE metric_id < ?', [maxRow.m - 50000]);
+    }
   } catch { }
 }
 

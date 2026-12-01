@@ -194,6 +194,11 @@ function connectSSE() {
     refreshAllData();
   });
 
+  es.addEventListener('monitoring_state', (e) => {
+    const { paused } = JSON.parse(e.data);
+    applyMonitoringStateUI(Boolean(paused));
+  });
+
   es.addEventListener('scan_complete', (e) => {
     const s = JSON.parse(e.data);
     document.getElementById('scan-banner').classList.add('hidden');
@@ -247,6 +252,21 @@ async function loadDashboard() {
   renderAnalytics(dash);
   renderScanLogs();
   renderAccessUrls(dash.accessUrls || []);
+  applyMonitoringStateUI(Boolean(dash.monitoringPaused));
+}
+
+function applyMonitoringStateUI(paused) {
+  state.monitoringPaused = paused;
+  const btn = document.getElementById('toggle-monitoring-btn');
+  const banner = document.getElementById('paused-banner');
+  if (btn) {
+    btn.textContent = paused ? '24x7: PAUSED' : '24x7: RUNNING';
+    btn.classList.toggle('active', !paused);
+    btn.classList.toggle('paused', paused);
+  }
+  if (banner) {
+    banner.classList.toggle('hidden', !paused);
+  }
 }
 
 function renderAnalytics(dash) {
@@ -597,13 +617,14 @@ function renderNetworkMap() {
     }
   });
 
+  const useGlowFilter = devices.length <= 100;
   devices.forEach(d => {
     const pos = posMap.get(d.device_id);
     const isSlow = d.status === 'online' && d.response_ms > slowMs;
     const statusClass = d.status === 'maintenance' ? 'status-maintenance' : d.status === 'standby' ? 'status-standby' : d.status === 'offline' ? 'status-offline' : isSlow ? 'status-warning' : d.status === 'online' ? 'status-online' : '';
     const statusColor = d.status === 'maintenance' ? '#a855f7' : d.status === 'standby' ? '#64748b' : d.status === 'offline' ? '#ef4444' : isSlow ? '#f59e0b' : d.status === 'online' ? '#22c55e' : '#94a3b8';
-    const filterAttr = d.status === 'offline' ? 'url(#glow-red)' : d.status === 'online' ? 'url(#glow-green)' : '';
-    const latencyLabel = d.status === 'maintenance' ? 'MAINT' : d.status === 'standby' ? 'OFF' : d.status === 'online' ? `${d.response_ms}ms` : d.status === 'offline' ? 'DOWN' : 'WAIT';
+    const filterAttr = useGlowFilter ? (d.status === 'offline' ? 'url(#glow-red)' : d.status === 'online' ? 'url(#glow-green)' : '') : '';
+    const latencyLabel = d.status === 'maintenance' ? 'MAINT' : d.status === 'standby' ? 'OFFLINE' : d.status === 'online' ? `${d.response_ms}ms` : d.status === 'offline' ? 'DOWN' : 'WAIT';
     const kidsCount = childCountMap.get(d.device_id) || 0;
     const isCollapsed = state.collapsedNodes.has(d.device_id);
 
@@ -800,7 +821,7 @@ function populateInspector(dev) {
   const slowMs = parseInt(state.settings.slow_threshold_ms || '350', 10);
   const isSlow = dev.status === 'online' && dev.response_ms > slowMs;
   const pill = document.getElementById('insp-status-badge');
-  pill.textContent = isSlow ? 'slow' : dev.status === 'standby' ? 'powered off' : dev.status === 'online' ? 'in use' : dev.status;
+  pill.textContent = isSlow ? 'slow' : dev.status === 'standby' ? 'offline (off)' : dev.status === 'offline' ? 'down' : dev.status === 'online' ? 'online (working)' : dev.status;
   pill.className = `status-pill ${isSlow ? 'warning' : dev.status}`;
 
   document.getElementById('insp-id').value = dev.device_id;
@@ -1108,7 +1129,7 @@ function renderDevicesTable() {
   }
 
   tbody.innerHTML = slice.map(d => {
-    const statusLabel = d.status === 'online' ? 'In Use' : d.status === 'standby' ? 'Powered Off' : d.status === 'offline' ? 'Net Down' : d.status;
+    const statusLabel = d.status === 'online' ? 'Online' : d.status === 'standby' ? 'Offline' : d.status === 'offline' ? 'Down' : d.status;
     return `
     <tr>
       <td><span class="status-pill ${d.status}">${escapeHtml(statusLabel)}</span></td>
@@ -1434,6 +1455,25 @@ document.getElementById('quick-check-all').onclick = async () => {
   } catch (err) { alert(err.message); }
   finally { btn.disabled = false; btn.textContent = 'Sweep Fleet Now'; }
 };
+
+async function toggleMonitoring(pause) {
+  const action = pause ? 'pause' : 'resume';
+  if (pause && !confirm('Stop/Pause 24x7 monitoring? Background sweeps and outage emails will pause until you click Continue.')) return;
+  try {
+    const res = await api('/api/system/monitoring-control', {
+      method: 'POST',
+      body: JSON.stringify({ action })
+    });
+    applyMonitoringStateUI(Boolean(res.paused));
+    showPopupNotification({
+      title: res.paused ? 'Monitoring Paused' : '24x7 Monitoring Resumed',
+      message: res.paused ? 'Background scanning and alerts are paused.' : 'Continuous 24x7 monitoring is active.',
+      severity: res.paused ? 'warning' : 'resolved'
+    });
+  } catch (err) { alert(err.message); }
+}
+document.getElementById('toggle-monitoring-btn').onclick = () => toggleMonitoring(!state.monitoringPaused);
+document.getElementById('banner-resume-btn').onclick = () => toggleMonitoring(false);
 
 document.getElementById('toggle-wallboard').onclick = () => {
   const shell = document.getElementById('app-shell');

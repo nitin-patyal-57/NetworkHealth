@@ -274,8 +274,9 @@ async function init() {
   // Enterprise default settings
   const defaultSettings = {
     'monitoring_interval': '30',
-    'ping_timeout': '2000',
-    'check_concurrency': '40',
+    'monitoring_paused': 'false',
+    'ping_timeout': '1500',
+    'check_concurrency': '60',
     'subnet_to_scan': '192.168.1.0/24',
     'smtp_host': '',
     'smtp_port': '587',

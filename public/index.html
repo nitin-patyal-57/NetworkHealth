@@ -102,14 +102,15 @@
         <div class="stat-strip">
           <div class="stat-pill"><span class="stat-label">Networks</span><strong id="stat-networks">0</strong></div>
           <div class="stat-pill"><span class="stat-label">Fleet</span><strong id="stat-total">0</strong></div>
-          <div class="stat-pill online"><span class="stat-label">In Use</span><strong id="stat-online">0</strong></div>
-          <div class="stat-pill offline"><span class="stat-label">Net Down</span><strong id="stat-offline">0</strong></div>
-          <div class="stat-pill"><span class="stat-label">Off / Standby</span><strong id="stat-standby">0</strong></div>
+          <div class="stat-pill online"><span class="stat-label">Working</span><strong id="stat-online">0</strong></div>
+          <div class="stat-pill offline"><span class="stat-label">Down</span><strong id="stat-offline">0</strong></div>
+          <div class="stat-pill"><span class="stat-label">Offline (Off)</span><strong id="stat-standby">0</strong></div>
           <div class="stat-pill warning"><span class="stat-label">Critical Down</span><strong id="stat-critical">0</strong></div>
           <div class="stat-pill"><span class="stat-label">Fleet SLA</span><strong id="stat-sla">100%</strong></div>
           <div class="stat-pill warning"><span class="stat-label">Alerts</span><strong id="stat-alerts">0</strong></div>
         </div>
         <div class="topbar-actions">
+          <button id="toggle-monitoring-btn" class="btn btn-ghost btn-sm active" title="Stop/Pause or Continue 24x7 monitoring">24x7: RUNNING</button>
           <button id="toggle-wallboard" class="btn btn-ghost btn-sm">Wallboard</button>
           <button id="toggle-desktop-notify" class="btn btn-ghost btn-sm">Enable Pop-ups</button>
           <button id="toggle-sound" class="btn btn-ghost btn-sm active">Sound: ON</button>
@@ -117,6 +118,12 @@
           <button id="quick-add-network" class="btn btn-primary btn-sm">+ Add Network</button>
         </div>
       </header>
+
+      <!-- Paused Banner -->
+      <div id="paused-banner" class="paused-banner hidden">
+        <span><strong>24x7 Monitoring is STOPPED / PAUSED.</strong> Live sweeps, LAN scans, and alert emails are paused.</span>
+        <button id="banner-resume-btn" class="btn btn-primary btn-sm">Continue 24x7 Monitoring</button>
+      </div>
 
       <!-- Live Scan Progress Banner -->
       <div id="scan-banner" class="scan-banner hidden">
@@ -243,10 +250,10 @@
             </div>
 
             <div class="map-legend">
-              <span><i class="dot online"></i> In Use</span>
+              <span><i class="dot online"></i> Working (Green)</span>
               <span><i class="dot warning"></i> Slow</span>
-              <span><i class="dot offline"></i> Network Down</span>
-              <span><i class="dot standby"></i> Powered Off</span>
+              <span><i class="dot offline"></i> Down (Net/Router)</span>
+              <span><i class="dot standby"></i> Offline (Device Off)</span>
               <span><i class="dot maint"></i> Maintenance</span>
               <span>Click [-]/[+] to collapse</span>
             </div>
@@ -475,9 +482,9 @@
             <select id="device-zone-filter" class="select-input"><option value="">All Zones</option></select>
             <select id="device-status-filter" class="select-input">
               <option value="">All Statuses</option>
-              <option value="online">In Use (Online)</option>
-              <option value="offline">Network Down</option>
-              <option value="standby">Powered Off / Standby</option>
+              <option value="online">Working (Online)</option>
+              <option value="offline">Down (Network/Router)</option>
+              <option value="standby">Offline (Device Off)</option>
               <option value="maintenance">Maintenance</option>
             </select>
             <button id="devices-silence-btn" class="btn btn-ghost" title="Set non-critical workstations/devices to Status Only so powered-off PCs don't trigger alarms">Silence Off-PCs</button>
@@ -593,7 +600,7 @@
               <div class="form-group"><label>Company / Plant Name</label><input type="text" id="set-company-name" /></div>
               <div class="form-row">
                 <div class="form-group"><label>Sweep Interval (seconds)</label><input type="number" id="set-interval" min="5" max="3600" /></div>
-                <div class="form-group"><label>Parallel Check Workers</label><input type="number" id="set-concurrency" min="5" max="100" /></div>
+                <div class="form-group"><label>Parallel Check Workers (800+ devices)</label><input type="number" id="set-concurrency" min="5" max="150" /></div>
               </div>
               <div class="form-row">
                 <div class="form-group"><label>Ping Timeout (ms)</label><input type="number" id="set-timeout" min="500" max="10000" /></div>

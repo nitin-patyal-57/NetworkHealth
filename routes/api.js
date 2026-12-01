@@ -3,7 +3,7 @@ const bcrypt = require('bcryptjs');
 const router = express.Router();
 const { run, get, all } = require('../database');
 const { requireLogin, requireOperator, requireAdmin } = require('./auth');
-const { addClient } = require('../events');
+const { addClient, broadcast } = require('../events');
 const {
   detectLocalNetworks,
   syncAttachedNetworks,
@@ -157,6 +157,7 @@ router.get('/dashboard', async (req, res) => {
       ok: true,
       data: {
         companyName: settings.company_name || 'Company Enterprise Network',
+        monitoringPaused: settings.monitoring_paused === 'true',
         accessUrls,
         totalNetworks: networks.length,
         totalDevices: devices.length,
@@ -934,6 +935,29 @@ router.delete('/users/:id', requireAdmin, async (req, res) => {
     await run('DELETE FROM users WHERE user_id = ?', [req.params.id]);
     await logAudit(req, 'DELETE_USER', req.params.id, '');
     res.json({ ok: true, message: 'User removed.' });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: { code: 'SERVER_ERROR', message: err.message } });
+  }
+});
+
+// Pause or resume 24x7 background monitoring from dashboard
+router.post('/system/monitoring-control', requireOperator, async (req, res) => {
+  try {
+    const { action } = req.body || {};
+    if (!['pause', 'resume'].includes(action)) {
+      return res.status(400).json({ ok: false, error: { code: 'VALIDATION', message: 'action must be pause or resume.' } });
+    }
+    const paused = action === 'pause';
+    await run(
+      "INSERT INTO settings (key, value) VALUES ('monitoring_paused', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+      [paused ? 'true' : 'false']
+    );
+    await logAudit(req, paused ? 'PAUSE_MONITORING' : 'RESUME_MONITORING', 'engine', '');
+    broadcast('monitoring_state', { paused });
+    if (!paused) {
+      runMonitoringSweep().catch(() => {});
+    }
+    res.json({ ok: true, data: { paused } });
   } catch (err) {
     res.status(500).json({ ok: false, error: { code: 'SERVER_ERROR', message: err.message } });
   }

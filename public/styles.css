@@ -145,6 +145,12 @@ input:focus, select:focus, textarea:focus { border-color: var(--primary); }
   background: rgba(59, 130, 246, 0.12); border-bottom: 1px solid rgba(59, 130, 246, 0.35);
   padding: 8px 18px; display: flex; align-items: center; gap: 16px; font-size: 12px;
 }
+.paused-banner {
+  background: rgba(245, 158, 11, 0.16); border-bottom: 1px solid rgba(245, 158, 11, 0.45);
+  color: #fde68a; padding: 8px 18px; display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; font-size: 12.5px;
+}
+.btn-ghost.paused { color: #fbbf24; border-color: rgba(245, 158, 11, 0.55); }
 .scan-bar-wrap { flex: 1; height: 6px; background: #0f172a; border-radius: 999px; overflow: hidden; }
 .scan-bar-fill { height: 100%; background: var(--primary); transition: width 0.2s ease; }
 
