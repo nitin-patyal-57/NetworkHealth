@@ -274,6 +274,7 @@ async function init() {
   // Enterprise default settings
   const defaultSettings = {
     'monitoring_interval': '60',
+    'dashboard_refresh_seconds': '300',
     'monitoring_paused': 'false',
     'batch_size_per_minute': '100',
     'raw_data_cursor': '0',
@@ -331,6 +332,14 @@ async function init() {
          AND (parent_device_id = '' OR parent_device_id IS NULL OR parent_device_id NOT IN (SELECT device_id FROM devices WHERE status = 'net_down'))`
     );
     await run("INSERT INTO settings (key, value) VALUES ('status_enum_v2_migrated', 'true') ON CONFLICT(key) DO UPDATE SET value = 'true'");
+  }
+
+  // One-time cadence update: 1-minute raw folder sweeps (60s) + 5-minute dashboard/LAN cycles (300s)
+  const cadenceMigrated = await get("SELECT value FROM settings WHERE key = 'cadence_5m_dashboard_v1'");
+  if (!cadenceMigrated) {
+    await run("UPDATE settings SET value = '60' WHERE key = 'monitoring_interval' AND value = '30'");
+    await run("INSERT INTO settings (key, value) VALUES ('dashboard_refresh_seconds', '300') ON CONFLICT(key) DO NOTHING");
+    await run("INSERT INTO settings (key, value) VALUES ('cadence_5m_dashboard_v1', 'true') ON CONFLICT(key) DO UPDATE SET value = 'true'");
   }
 
   console.log('Enterprise database initialized (WAL mode active).');

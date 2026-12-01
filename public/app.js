@@ -142,6 +142,13 @@ async function checkAuth() {
   }
 }
 
+let dashboardRefreshTimer = null;
+function scheduleDashboardRefresh() {
+  if (dashboardRefreshTimer) clearInterval(dashboardRefreshTimer);
+  const secs = Math.max(60, Math.min(3600, parseInt(state.settings?.dashboard_refresh_seconds || '300', 10) || 300));
+  dashboardRefreshTimer = setInterval(() => { refreshAllData(); }, secs * 1000);
+}
+
 async function enterApp() {
   document.getElementById('login-screen').classList.add('hidden');
   document.getElementById('app-shell').classList.remove('hidden');
@@ -150,7 +157,7 @@ async function enterApp() {
   connectSSE();
   updateNotifyButton();
   applyPopupsStateUI();
-  setInterval(() => { refreshAllData(); }, 60000);
+  scheduleDashboardRefresh();
 }
 
 function connectSSE() {
@@ -230,11 +237,7 @@ function connectSSE() {
   });
 
   es.addEventListener('batch_saved', () => {
-    refreshAllData();
-    const perfSection = document.getElementById('view-performance');
-    if (perfSection && perfSection.classList.contains('active')) {
-      loadPerformanceAnalysis();
-    }
+    // 1-minute raw batches store quietly in raw_data/ without loading the dashboard every minute
   });
 
   es.addEventListener('scan_complete', (e) => {
@@ -403,6 +406,7 @@ async function loadSettings() {
   document.getElementById('set-smtp-from').value = state.settings.smtp_from || '';
   document.getElementById('set-company-name').value = state.settings.company_name || 'Company Enterprise Network';
   document.getElementById('set-interval').value = state.settings.monitoring_interval || '60';
+  document.getElementById('set-dash-refresh').value = state.settings.dashboard_refresh_seconds || '300';
   document.getElementById('set-concurrency').value = state.settings.check_concurrency || '40';
   document.getElementById('set-batch-size').value = state.settings.batch_size_per_minute || '100';
   document.getElementById('set-raw-retention').value = state.settings.raw_data_retention_days || '30';
@@ -1738,6 +1742,7 @@ document.getElementById('monitor-settings-form').onsubmit = async (e) => {
       body: JSON.stringify({
         company_name: document.getElementById('set-company-name').value,
         monitoring_interval: document.getElementById('set-interval').value,
+        dashboard_refresh_seconds: document.getElementById('set-dash-refresh').value,
         check_concurrency: document.getElementById('set-concurrency').value,
         batch_size_per_minute: document.getElementById('set-batch-size').value,
         raw_data_retention_days: document.getElementById('set-raw-retention').value,
@@ -1759,6 +1764,8 @@ document.getElementById('monitor-settings-form').onsubmit = async (e) => {
       })
     });
     showPopupNotification({ title: 'Engine Saved', message: 'Parallel monitoring & escalation rules updated.', severity: 'resolved' });
+    await loadSettings();
+    scheduleDashboardRefresh();
     await loadDashboard();
   } catch (err) { alert(err.message); }
 };

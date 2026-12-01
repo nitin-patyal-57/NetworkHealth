@@ -67,7 +67,7 @@ async function startMonitoring() {
     }
   }
 
-  // 1-Minute LAN Interface Watcher (checks for newly attached Ethernet/LAN without second-by-second polling)
+  // 5-Minute LAN Interface Watcher (lightweight check for newly attached Ethernet/LAN without frequent churn)
   async function lanWatchTick() {
     try {
       const settings = await getSettingsMap();
@@ -79,7 +79,7 @@ async function startMonitoring() {
     } catch (e) {
       console.error('LAN watcher error:', e.message);
     } finally {
-      lanWatcherTimer = setTimeout(lanWatchTick, 60000);
+      lanWatcherTimer = setTimeout(lanWatchTick, 300000);
     }
   }
 

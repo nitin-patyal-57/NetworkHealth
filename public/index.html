@@ -707,21 +707,22 @@
             <form id="monitor-settings-form">
               <div class="form-group"><label>Company / Plant Name</label><input type="text" id="set-company-name" /></div>
               <div class="form-row">
-                <div class="form-group"><label>Cycle Interval (seconds, 60=1m)</label><input type="number" id="set-interval" min="15" max="3600" /></div>
+                <div class="form-group"><label>Raw Folder Cycle (seconds, 60=1m)</label><input type="number" id="set-interval" min="15" max="3600" /></div>
+                <div class="form-group"><label>Dashboard Auto-Refresh (seconds, 300=5m)</label><input type="number" id="set-dash-refresh" min="60" max="3600" /></div>
+              </div>
+              <div class="form-row">
+                <div class="form-group"><label>Raw Batch Size Per Min (devices)</label><input type="number" id="set-batch-size" min="10" max="1000" /></div>
                 <div class="form-group"><label>Parallel Check Workers</label><input type="number" id="set-concurrency" min="5" max="150" /></div>
               </div>
               <div class="form-row">
-                <div class="form-group"><label>Batch Size Per Minute (devices)</label><input type="number" id="set-batch-size" min="10" max="1000" /></div>
                 <div class="form-group"><label>Raw Date Folder Retention (days)</label><input type="number" id="set-raw-retention" min="1" max="365" /></div>
+                <div class="form-group"><label>LAN Auto Re-Scan (minutes, 5=5m)</label><input type="number" id="set-rescan-mins" min="0" max="1440" /></div>
               </div>
               <div class="form-row">
                 <div class="form-group"><label>Ping Timeout (ms)</label><input type="number" id="set-timeout" min="500" max="10000" /></div>
                 <div class="form-group"><label>Slow Threshold (ms)</label><input type="number" id="set-slow-ms" min="50" max="10000" /></div>
               </div>
-              <div class="form-row">
-                <div class="form-group"><label>Default Escalation Email (IT Head / Plant Manager)</label><input type="text" id="set-default-esc-email" placeholder="it-head@company.com" /></div>
-                <div class="form-group"><label>LAN Auto Re-Scan (minutes, 0=off)</label><input type="number" id="set-rescan-mins" min="0" max="1440" /></div>
-              </div>
+              <div class="form-group"><label>Default Escalation Email (IT Head / Plant Manager)</label><input type="text" id="set-default-esc-email" placeholder="it-head@company.com" /></div>
               <div class="form-row">
                 <div class="form-group"><label>Default SNMP Community</label><input type="text" id="set-snmp-comm" placeholder="public" /></div>
                 <div class="form-group"><label>Webhook URL (Slack / MS Teams / Discord)</label><input type="text" id="set-webhook-url" placeholder="https://hooks.slack.com/services/..." /></div>
