@@ -11,10 +11,25 @@ const PORT = process.env.PORT || 8000;
 const HOST = process.env.HOST || '0.0.0.0';
 app.locals.port = PORT;
 
+const allowedOriginsEnv = (process.env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
+function isAllowedOrigin(origin) {
+  if (!origin) return true;
+  if (allowedOriginsEnv.includes(origin)) return true;
+  try {
+    const u = new URL(origin);
+    const h = u.hostname.toLowerCase();
+    if (h === 'localhost' || h === '127.0.0.1' || h === '::1' || h.endsWith('.local')) return true;
+    if (/^10\./.test(h) || /^192\.168\./.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 app.use(cors({
   origin: function (origin, callback) {
-    if (!origin) return callback(null, true);
-    callback(null, origin);
+    if (isAllowedOrigin(origin)) return callback(null, true);
+    callback(new Error('Origin not allowed by CORS policy'));
   },
   credentials: true
 }));

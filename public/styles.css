@@ -204,8 +204,9 @@ input:focus, select:focus, textarea:focus { border-color: var(--primary); }
 .zone-bar { height: 7px; background: #0f172a; border-radius: 999px; overflow: hidden; display: flex; }
 .zone-bar-online { background: var(--online); }
 .zone-bar-net-down, .zone-bar-offline { background: var(--offline); }
+.zone-bar-device-off { background: #64748b; }
 .zone-bar-maint { background: var(--maint); }
-.zone-metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; font-size: 12px; }
+.zone-metrics { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; font-size: 12px; }
 .zone-metrics div span { display: block; font-size: 10.5px; color: var(--muted); }
 .zone-actions { display: flex; gap: 6px; }
 
@@ -409,8 +410,13 @@ input:focus, select:focus, textarea:focus { border-color: var(--primary); }
 .offline-node { cursor: pointer; }
 .offline-node:hover rect.node-card { stroke: #94a3b8; fill: #15223b; }
 
+.mobile-nav { display: none; background: var(--bg-elev); border-bottom: 1px solid var(--border); padding: 6px 10px; gap: 6px; overflow-x: auto; }
+.mobile-nav .nav-item { padding: 6px 10px; white-space: nowrap; font-size: 12px; }
+body.role-non-admin .admin-only { display: none !important; }
+
 @media (max-width: 900px) {
   .app-shell { grid-template-columns: 1fr; }
   .sidebar { display: none; }
+  .mobile-nav { display: flex; }
   .settings-grid, .inline-form, .raw-browser-grid { grid-template-columns: 1fr; }
 }

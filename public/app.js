@@ -153,6 +153,7 @@ async function enterApp() {
   document.getElementById('login-screen').classList.add('hidden');
   document.getElementById('app-shell').classList.remove('hidden');
   document.getElementById('user-role-label').textContent = `${state.user.name} (${state.user.role})`;
+  document.body.classList.toggle('role-non-admin', !state.user?.isAdmin);
   await refreshAllData();
   connectSSE();
   updateNotifyButton();
@@ -264,6 +265,8 @@ async function refreshAllData() {
     tasks.push(loadUsers(), loadAuditLogs());
   }
   await Promise.allSettled(tasks);
+  const syncEl = document.getElementById('last-sync-label');
+  if (syncEl) syncEl.textContent = `Sync: ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
 }
 
 async function loadDashboard() {
@@ -473,6 +476,7 @@ function renderZones(zones, activeAlerts) {
     grid.innerHTML = zones.map(z => {
       const pOn = z.total ? (z.online / z.total) * 100 : 0;
       const pNetDown = z.total ? ((z.netDown || 0) / z.total) * 100 : 0;
+      const pOff = z.total ? ((z.offline || 0) / z.total) * 100 : 0;
       const pMaint = z.total ? (z.maintenance / z.total) * 100 : 0;
       return `
         <div class="zone-card ${(z.netDown || 0) > 0 ? 'has-outage' : ''}">
@@ -483,11 +487,13 @@ function renderZones(zones, activeAlerts) {
           <div class="zone-bar">
             <div class="zone-bar-online" style="width:${pOn}%"></div>
             <div class="zone-bar-net-down" style="width:${pNetDown}%"></div>
+            <div class="zone-bar-device-off" style="width:${pOff}%"></div>
             <div class="zone-bar-maint" style="width:${pMaint}%"></div>
           </div>
           <div class="zone-metrics">
             <div><span>Devices</span><strong>${z.total}</strong></div>
             <div><span>Online</span><strong style="color:#4ade80">${z.online}</strong></div>
+            <div><span>Offline</span><strong style="color:#94a3b8">${z.offline || 0}</strong></div>
             <div><span>Avg Ping</span><strong>${z.avgLatencyMs}ms</strong></div>
             <div><span>SLA</span><strong>${z.slaPercent}%</strong></div>
           </div>
@@ -530,7 +536,33 @@ window.openZoneDevices = (zone) => {
   renderDevicesTable();
   switchView('devices');
 };
-window.locateAlertDevice = (devId) => { switchView('map'); selectDevice(devId); };
+window.locateAlertDevice = (devId) => {
+  const target = state.devices.find(d => d.device_id === devId);
+  if (target) {
+    // Ensure node isn't hidden by restrictive map filters or collapsed parent
+    const critEl = document.getElementById('map-crit-filter');
+    if (critEl && critEl.value) critEl.value = '';
+    const zEl = document.getElementById('map-zone-filter');
+    if (zEl && zEl.value && zEl.value !== (target.zone || 'General')) zEl.value = '';
+    state.collapsedNodes.clear();
+  }
+  switchView('map');
+  if (target) {
+    const visible = getFilteredMapDevices();
+    const defaults = computeDefaultPositions(visible);
+    const pos = (target.pos_x !== null && target.pos_x !== undefined)
+      ? { x: Number(target.pos_x), y: Number(target.pos_y) }
+      : defaults.get(target.device_id);
+    if (pos) {
+      const container = document.getElementById('map-canvas-container');
+      state.map.scale = Math.max(state.map.scale, 1);
+      state.map.tx = Math.round((container.clientWidth || 900) / 2 - (pos.x + MAP_NODE_W / 2) * state.map.scale);
+      state.map.ty = Math.round((container.clientHeight || 600) / 2 - (pos.y + MAP_NODE_H / 2) * state.map.scale);
+      applyMapTransform();
+    }
+  }
+  selectDevice(devId);
+};
 window.ackAlert = async (id) => { await api(`/api/alerts/${id}/acknowledge`, { method: 'POST' }); refreshAllData(); };
 
 // ---------------- Scalable Network Map ----------------
@@ -1888,13 +1920,31 @@ document.getElementById('device-form').onsubmit = async (e) => {
   } catch (err) { alert(err.message); }
 };
 
+const refreshUiBtn = document.getElementById('quick-refresh-ui');
+if (refreshUiBtn) {
+  refreshUiBtn.onclick = async () => {
+    refreshUiBtn.disabled = true;
+    try { await refreshAllData(); }
+    finally { refreshUiBtn.disabled = false; }
+  };
+}
+
 document.getElementById('quick-check-all').onclick = async () => {
   const btn = document.getElementById('quick-check-all');
   btn.disabled = true; btn.textContent = 'Sweeping...';
   try {
     const res = await api('/api/devices/check-all', { method: 'POST' });
-    await refreshAllData();
-    showPopupNotification({ title: 'Fleet Sweep Complete', message: `Checked ${res.checked} devices in parallel.`, severity: 'resolved' });
+    if (res.background) {
+      showPopupNotification({
+        title: 'Full Fleet Sweep Running',
+        message: `Checking ${res.totalMonitored} devices in background; dashboard will update when done.`,
+        severity: 'resolved',
+        force: true
+      });
+    } else {
+      await refreshAllData();
+      showPopupNotification({ title: 'Fleet Sweep Complete', message: `Checked ${res.checked} devices in parallel.`, severity: 'resolved' });
+    }
   } catch (err) { alert(err.message); }
   finally { btn.disabled = false; btn.textContent = 'Sweep Fleet Now'; }
 };
@@ -2114,6 +2164,27 @@ document.getElementById('perf-date-filter').onchange = loadPerformanceAnalysis;
 document.getElementById('perf-days-filter').onchange = loadPerformanceAnalysis;
 document.getElementById('perf-grade-filter').onchange = renderPerformanceTable;
 document.getElementById('perf-refresh-btn').onclick = loadPerformanceAnalysis;
+document.getElementById('perf-export-btn').onclick = () => {
+  const rows = state.perfData?.devices || [];
+  if (!rows.length) return alert('No performance data loaded yet.');
+  const csvEsc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const lines = [
+    ['Grade', 'Score', 'Name', 'IP Address', 'Zone', 'Availability %', 'Net Down Count', 'Offline Count', 'Flaps', 'Avg ms', 'Max ms', 'Recommendation'].join(',')
+  ];
+  for (const d of rows) {
+    lines.push([
+      d.healthGrade, d.problemScore, csvEsc(d.name), csvEsc(d.ip_address), csvEsc(d.zone || 'General'),
+      d.availabilityPct, d.netDownCount || 0, d.offlineCount || 0, d.flapCount || 0,
+      d.avgMs || 0, d.maxMs || 0, csvEsc(d.recommendation)
+    ].join(','));
+  }
+  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `network-fix-report-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+};
 document.getElementById('raw-dates-select').onchange = (e) => loadRawFiles(e.target.value);
 
 checkAuth();

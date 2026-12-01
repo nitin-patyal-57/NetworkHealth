@@ -17,7 +17,8 @@ const {
   pingDiagnostics,
   scanCommonPorts,
   sendWakeOnLan,
-  runTraceroute
+  runTraceroute,
+  isValidHostOrIp
 } = require('../scanner');
 const { sendTestEmail, resetTransporter } = require('../emailer');
 const { lookupMacVendor, pollSnmpDevice } = require('../snmp');
@@ -477,7 +478,7 @@ router.post('/devices/import-csv', requireOperator, async (req, res) => {
         const c = parseCsvLine(raw);
         const ip = iIp >= 0 ? (c[iIp] || '').trim() : '';
         const name = iName >= 0 ? (c[iName] || '').trim() : '';
-        if (!ip || !name) continue;
+        if (!ip || !name || !isValidHostOrIp(ip)) continue;
 
         const type = (iType >= 0 && c[iType]) ? c[iType].toLowerCase() : 'device';
         const zone = (iZone >= 0 && c[iZone]) ? c[iZone] : 'General';
@@ -542,6 +543,14 @@ router.post('/devices', requireOperator, async (req, res) => {
     const b = req.body || {};
     if (!b.ip_address || !b.name) {
       return res.status(400).json({ ok: false, error: { code: 'VALIDATION', message: 'Device name and IP address are required.' } });
+    }
+    const cleanIp = b.ip_address.trim();
+    if (!isValidHostOrIp(cleanIp)) {
+      return res.status(400).json({ ok: false, error: { code: 'VALIDATION', message: 'Invalid IPv4 address or hostname.' } });
+    }
+    const dup = await get('SELECT device_id, name FROM devices WHERE ip_address = ?', [cleanIp]);
+    if (dup) {
+      return res.status(400).json({ ok: false, error: { code: 'DUPLICATE_IP', message: `IP ${cleanIp} is already monitored by "${dup.name}".` } });
     }
     const deviceId = 'DEV-' + Date.now() + '-' + Math.floor(Math.random() * 10000);
     const now = new Date().toISOString();
@@ -633,6 +642,15 @@ router.post('/devices/apply-policy', requireOperator, async (req, res) => {
 // Parallel health check across all monitored devices (full fleet on-demand)
 router.post('/devices/check-all', requireOperator, async (req, res) => {
   try {
+    const row = await get('SELECT COUNT(*) AS cnt FROM devices WHERE is_monitored = 1');
+    const total = row?.cnt || 0;
+    if (total > 150) {
+      runMonitoringSweep({ fullSweep: true }).then((s) => {
+        broadcast('scan_complete', { networkId: 'fleet', subnet: 'Full Fleet Sweep', total: s.checked || total, online: s.checked || 0 });
+      }).catch(() => {});
+      await logAudit(req, 'CHECK_ALL_DEVICES', 'fleet', `Started background full sweep (${total} devices)`);
+      return res.json({ ok: true, data: { background: true, totalMonitored: total, checked: 0 } });
+    }
     const summary = await runMonitoringSweep({ fullSweep: true });
     await logAudit(req, 'CHECK_ALL_DEVICES', 'fleet', `Checked ${summary.checked} devices in parallel`);
     res.json({ ok: true, data: summary });
@@ -647,6 +665,9 @@ router.put('/devices/:id', requireOperator, async (req, res) => {
     const existing = await get('SELECT * FROM devices WHERE device_id = ?', [req.params.id]);
     if (!existing) return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Device not found.' } });
     const b = req.body || {};
+    if (b.ip_address !== undefined && !isValidHostOrIp(b.ip_address)) {
+      return res.status(400).json({ ok: false, error: { code: 'VALIDATION', message: 'Invalid IPv4 address or hostname.' } });
+    }
     const now = new Date().toISOString();
     await run(
       `UPDATE devices SET

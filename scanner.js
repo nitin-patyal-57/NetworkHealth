@@ -2,7 +2,15 @@ const os = require('os');
 const net = require('net');
 const dgram = require('dgram');
 const dns = require('dns').promises;
-const { exec } = require('child_process');
+const { exec, execFile } = require('child_process');
+
+function isValidHostOrIp(target) {
+  const s = String(target || '').trim();
+  if (!s || s.length > 253) return false;
+  if (/^(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/.test(s)) return true;
+  if (/^[\d.]+$/.test(s)) return false;
+  return /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/.test(s);
+}
 const { run, get, all } = require('./database');
 const { sendAlertEmail } = require('./emailer');
 const { broadcast } = require('./events');
@@ -157,12 +165,14 @@ function cidrToIps(cidr) {
 
 function pingIp(ip, timeoutMs = 2000, count = 1) {
   return new Promise((resolve) => {
+    const cleanIp = String(ip || '').trim();
+    if (!isValidHostOrIp(cleanIp)) return resolve({ alive: false, ms: 0 });
     const start = Date.now();
-    const cmd = isWindows()
-      ? `ping -n ${count} -w ${timeoutMs} ${ip}`
-      : `ping -c ${count} -W ${Math.max(1, Math.ceil(timeoutMs / 1000))} ${ip}`;
+    const args = isWindows()
+      ? ['-n', String(count), '-w', String(timeoutMs), cleanIp]
+      : ['-c', String(count), '-W', String(Math.max(1, Math.ceil(timeoutMs / 1000))), cleanIp];
 
-    exec(cmd, { timeout: timeoutMs * count + 2000 }, (error, stdout) => {
+    execFile('ping', args, { timeout: timeoutMs * count + 2000, windowsHide: true }, (error, stdout) => {
       const elapsed = Date.now() - start;
       const out = (stdout || '').toString();
       const lower = out.toLowerCase();
@@ -1084,10 +1094,13 @@ function sendWakeOnLan(macAddress) {
 
 function runTraceroute(ip) {
   return new Promise((resolve) => {
-    const cmd = isWindows()
-      ? `tracert -d -h 10 -w 800 ${ip}`
-      : `traceroute -n -m 10 -w 1 ${ip}`;
-    exec(cmd, { timeout: 15000 }, (err, stdout, stderr) => {
+    const cleanIp = String(ip || '').trim();
+    if (!isValidHostOrIp(cleanIp)) return resolve({ output: 'Invalid target IP or hostname.' });
+    const bin = isWindows() ? 'tracert' : 'traceroute';
+    const args = isWindows()
+      ? ['-d', '-h', '10', '-w', '800', cleanIp]
+      : ['-n', '-m', '10', '-w', '1', cleanIp];
+    execFile(bin, args, { timeout: 15000, windowsHide: true }, (err, stdout, stderr) => {
       resolve({
         output: (stdout || stderr || (err ? err.message : '')).toString().trim()
       });
@@ -1271,5 +1284,6 @@ module.exports = {
   pingDiagnostics,
   scanCommonPorts,
   sendWakeOnLan,
-  runTraceroute
+  runTraceroute,
+  isValidHostOrIp
 };

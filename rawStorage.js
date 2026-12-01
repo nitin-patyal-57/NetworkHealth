@@ -93,7 +93,7 @@ function listRawDates() {
   for (const entry of fs.readdirSync(baseDir, { withFileTypes: true })) {
     if (entry.isDirectory() && isValidDateFolder(entry.name)) {
       const full = path.join(baseDir, entry.name);
-      const files = fs.readdirSync(full).filter(f => f.endsWith('.json'));
+      const files = fs.readdirSync(full).filter(f => f.startsWith('batch_') && f.endsWith('.json'));
       let totalBytes = 0;
       for (const f of files) {
         try { totalBytes += fs.statSync(path.join(full, f)).size; } catch {}
@@ -113,7 +113,7 @@ function listRawFilesForDate(dateStr) {
   const dir = path.join(getRawBaseDir(), dateStr);
   if (!fs.existsSync(dir)) return [];
   return fs.readdirSync(dir)
-    .filter(f => f.endsWith('.json'))
+    .filter(f => f.startsWith('batch_') && f.endsWith('.json'))
     .sort()
     .reverse()
     .map(name => {
@@ -125,10 +125,117 @@ function listRawFilesForDate(dateStr) {
 function readRawFile(dateStr, fileName) {
   if (!isValidDateFolder(dateStr)) throw new Error('Invalid date folder.');
   const safeName = path.basename(String(fileName || ''));
-  if (!safeName.endsWith('.json')) throw new Error('Invalid file name.');
+  if (!safeName.startsWith('batch_') || !safeName.endsWith('.json')) throw new Error('Invalid file name.');
   const full = path.join(getRawBaseDir(), dateStr, safeName);
   if (!fs.existsSync(full)) throw new Error('Raw data file not found.');
   return JSON.parse(fs.readFileSync(full, 'utf8'));
+}
+
+function aggregateDateFolder(dir, slowThresholdMs) {
+  const files = fs.readdirSync(dir).filter(f => f.startsWith('batch_') && f.endsWith('.json')).sort();
+  if (files.length === 0) return { fileCount: 0, sampleCount: 0, devices: [] };
+
+  const lastFile = files[files.length - 1];
+  const summaryPath = path.join(dir, '_daily_summary.json');
+  try {
+    if (fs.existsSync(summaryPath)) {
+      const cached = JSON.parse(fs.readFileSync(summaryPath, 'utf8'));
+      if (cached && cached.fileCount === files.length && cached.lastFile === lastFile && cached.slowThresholdMs === slowThresholdMs) {
+        return cached;
+      }
+    }
+  } catch {}
+
+  const perDevice = new Map();
+  let fileCount = 0;
+  let sampleCount = 0;
+
+  for (const file of files) {
+    let parsed;
+    try {
+      parsed = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+    } catch {
+      continue;
+    }
+    fileCount++;
+    const recAt = parsed.recordedAt || '';
+    const isV2File = parsed.summary && parsed.summary.netDownCount !== undefined;
+    for (const item of (parsed.devices || [])) {
+      sampleCount++;
+      if (!perDevice.has(item.device_id)) {
+        perDevice.set(item.device_id, {
+          device_id: item.device_id,
+          name: item.name,
+          ip_address: item.ip_address,
+          type: item.type || 'device',
+          zone: item.zone || 'General',
+          criticality: item.criticality || 'normal',
+          owner_name: item.owner_name || '',
+          alert_email: item.alert_email || '',
+          samples: 0,
+          onlineCount: 0,
+          netDownCount: 0,
+          offlineCount: 0,
+          slowCount: 0,
+          flapCount: 0,
+          latencySum: 0,
+          latencySamples: 0,
+          maxMs: 0,
+          firstStatus: null,
+          lastStatus: null,
+          lastIssue: '',
+          lastCheckedAt: recAt
+        });
+      }
+      const agg = perDevice.get(item.device_id);
+      agg.name = item.name || agg.name;
+      agg.ip_address = item.ip_address || agg.ip_address;
+      agg.zone = item.zone || agg.zone;
+      agg.criticality = item.criticality || agg.criticality;
+      agg.owner_name = item.owner_name || agg.owner_name;
+      agg.alert_email = item.alert_email || agg.alert_email;
+      agg.samples++;
+      agg.lastCheckedAt = recAt;
+
+      let st = item.status || (item.alive ? 'online' : 'net_down');
+      if (!isV2File) {
+        if (st === 'offline') st = 'net_down';
+        else if (st === 'standby') st = 'offline';
+      }
+      if (agg.firstStatus === null) agg.firstStatus = st;
+      if (agg.lastStatus !== null && agg.lastStatus !== st && (agg.lastStatus === 'net_down' || st === 'net_down')) {
+        agg.flapCount++;
+      }
+      agg.lastStatus = st;
+
+      if (st === 'online') {
+        agg.onlineCount++;
+        if (item.response_ms > 0) {
+          agg.latencySum += item.response_ms;
+          agg.latencySamples++;
+          if (item.response_ms > agg.maxMs) agg.maxMs = item.response_ms;
+          if (item.response_ms > slowThresholdMs) agg.slowCount++;
+        }
+      } else if (st === 'offline') {
+        agg.offlineCount++;
+      } else if (st === 'net_down') {
+        agg.netDownCount++;
+        if (item.issue_reason) agg.lastIssue = item.issue_reason;
+      }
+    }
+  }
+
+  const summary = {
+    fileCount,
+    lastFile,
+    slowThresholdMs,
+    sampleCount,
+    devices: Array.from(perDevice.values())
+  };
+  try {
+    fs.writeFileSync(summaryPath, JSON.stringify(summary));
+  } catch {}
+  return summary;
 }
 
 /**
@@ -145,84 +252,45 @@ function analyzePerformance({ date = '', days = 1, slowThresholdMs = 350 } = {})
     targetDates = availableDates.slice(0, limit).map(d => d.date);
   }
 
+  // Traverse chronologically oldest -> newest so flap & lastStatus order is exact across days
+  const orderedDates = [...targetDates].sort();
   const perDevice = new Map();
   let totalFilesAnalyzed = 0;
   let totalSamplesAnalyzed = 0;
 
-  for (const dStr of targetDates) {
+  for (const dStr of orderedDates) {
     const dir = path.join(getRawBaseDir(), dStr);
     if (!fs.existsSync(dir)) continue;
-    const files = fs.readdirSync(dir).filter(f => f.endsWith('.json')).sort();
-    for (const file of files) {
-      let parsed;
-      try {
-        parsed = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
-      } catch {
-        continue;
-      }
-      totalFilesAnalyzed++;
-      const recAt = parsed.recordedAt || '';
-      for (const item of (parsed.devices || [])) {
-        totalSamplesAnalyzed++;
-        if (!perDevice.has(item.device_id)) {
-          perDevice.set(item.device_id, {
-            device_id: item.device_id,
-            name: item.name,
-            ip_address: item.ip_address,
-            type: item.type || 'device',
-            zone: item.zone || 'General',
-            criticality: item.criticality || 'normal',
-            owner_name: item.owner_name || '',
-            alert_email: item.alert_email || '',
-            samples: 0,
-            onlineCount: 0,
-            netDownCount: 0,
-            offlineCount: 0,
-            slowCount: 0,
-            flapCount: 0,
-            latencySum: 0,
-            latencySamples: 0,
-            maxMs: 0,
-            lastStatus: null,
-            lastIssue: '',
-            lastCheckedAt: recAt
-          });
-        }
-        const agg = perDevice.get(item.device_id);
-        agg.name = item.name || agg.name;
-        agg.ip_address = item.ip_address || agg.ip_address;
-        agg.zone = item.zone || agg.zone;
-        agg.criticality = item.criticality || agg.criticality;
-        agg.owner_name = item.owner_name || agg.owner_name;
-        agg.alert_email = item.alert_email || agg.alert_email;
-        agg.samples++;
-        agg.lastCheckedAt = recAt;
+    const dayAgg = aggregateDateFolder(dir, slowThresholdMs);
+    totalFilesAnalyzed += dayAgg.fileCount || 0;
+    totalSamplesAnalyzed += dayAgg.sampleCount || 0;
 
-        const isV2File = parsed.summary && parsed.summary.netDownCount !== undefined;
-        let st = item.status || (item.alive ? 'online' : 'net_down');
-        if (!isV2File) {
-          if (st === 'offline') st = 'net_down';
-          else if (st === 'standby') st = 'offline';
-        }
-        if (agg.lastStatus !== null && agg.lastStatus !== st && (agg.lastStatus === 'net_down' || st === 'net_down')) {
+    for (const d of (dayAgg.devices || [])) {
+      if (!perDevice.has(d.device_id)) {
+        perDevice.set(d.device_id, { ...d });
+      } else {
+        const agg = perDevice.get(d.device_id);
+        agg.name = d.name || agg.name;
+        agg.ip_address = d.ip_address || agg.ip_address;
+        agg.zone = d.zone || agg.zone;
+        agg.criticality = d.criticality || agg.criticality;
+        agg.owner_name = d.owner_name || agg.owner_name;
+        agg.alert_email = d.alert_email || agg.alert_email;
+        if (agg.lastStatus !== null && d.firstStatus !== null && agg.lastStatus !== d.firstStatus && (agg.lastStatus === 'net_down' || d.firstStatus === 'net_down')) {
           agg.flapCount++;
         }
-        agg.lastStatus = st;
-
-        if (st === 'online') {
-          agg.onlineCount++;
-          if (item.response_ms > 0) {
-            agg.latencySum += item.response_ms;
-            agg.latencySamples++;
-            if (item.response_ms > agg.maxMs) agg.maxMs = item.response_ms;
-            if (item.response_ms > slowThresholdMs) agg.slowCount++;
-          }
-        } else if (st === 'offline') {
-          agg.offlineCount++;
-        } else if (st === 'net_down') {
-          agg.netDownCount++;
-          if (item.issue_reason) agg.lastIssue = item.issue_reason;
-        }
+        agg.samples += d.samples;
+        agg.onlineCount += d.onlineCount;
+        agg.netDownCount += d.netDownCount;
+        agg.offlineCount += d.offlineCount;
+        agg.slowCount += d.slowCount;
+        agg.flapCount += d.flapCount;
+        agg.latencySum += d.latencySum;
+        agg.latencySamples += d.latencySamples;
+        if (d.maxMs > agg.maxMs) agg.maxMs = d.maxMs;
+        if (d.lastIssue) agg.lastIssue = d.lastIssue;
+        if (d.lastStatus) agg.lastStatus = d.lastStatus;
+        if (d.lastCheckedAt) agg.lastCheckedAt = d.lastCheckedAt;
       }
     }
   }
