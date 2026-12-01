@@ -106,9 +106,9 @@
         <div class="stat-strip">
           <div class="stat-pill"><span class="stat-label">Networks</span><strong id="stat-networks">0</strong></div>
           <div class="stat-pill"><span class="stat-label">Fleet</span><strong id="stat-total">0</strong></div>
-          <div class="stat-pill online"><span class="stat-label">Working</span><strong id="stat-online">0</strong></div>
-          <div class="stat-pill offline"><span class="stat-label">Down</span><strong id="stat-offline">0</strong></div>
-          <div class="stat-pill"><span class="stat-label">Offline (Off)</span><strong id="stat-standby">0</strong></div>
+          <div class="stat-pill online"><span class="stat-label">Online</span><strong id="stat-online">0</strong></div>
+          <div class="stat-pill offline"><span class="stat-label">Network Down</span><strong id="stat-offline">0</strong></div>
+          <div class="stat-pill"><span class="stat-label">Offline</span><strong id="stat-standby">0</strong></div>
           <div class="stat-pill warning"><span class="stat-label">Critical Down</span><strong id="stat-critical">0</strong></div>
           <div class="stat-pill"><span class="stat-label">Fleet SLA</span><strong id="stat-sla">100%</strong></div>
           <div class="stat-pill warning"><span class="stat-label">Alerts</span><strong id="stat-alerts">0</strong></div>
@@ -271,9 +271,9 @@
             </div>
 
             <div class="map-legend">
-              <span><i class="dot online"></i> Working (Green)</span>
-              <span><i class="dot warning"></i> Slow</span>
-              <span><i class="dot offline"></i> Down (Net/Router)</span>
+              <span><i class="dot online"></i> Online</span>
+              <span><i class="dot warning"></i> High Ping</span>
+              <span><i class="dot offline"></i> Network Down / Ping Problem</span>
               <span><i class="dot standby"></i> Offline (Device Off)</span>
               <span><i class="dot maint"></i> Maintenance</span>
               <span>Click [-]/[+] to collapse</span>
@@ -503,8 +503,8 @@
             <select id="device-zone-filter" class="select-input"><option value="">All Zones</option></select>
             <select id="device-status-filter" class="select-input">
               <option value="">All Statuses</option>
-              <option value="online">Working (Online)</option>
-              <option value="offline">Down (Network/Router)</option>
+              <option value="online">Online</option>
+              <option value="offline">Network Down / Ping Problem</option>
               <option value="standby">Offline (Device Off)</option>
               <option value="maintenance">Maintenance</option>
             </select>
@@ -713,7 +713,7 @@
               <div class="form-check"><input type="checkbox" id="set-suppress-child" /><label for="set-suppress-child">Suppress child device emails when parent router/switch is down</label></div>
               <div class="form-check"><input type="checkbox" id="set-webhook-enabled" /><label for="set-webhook-enabled">Also push outage alerts to Slack / MS Teams / Webhook</label></div>
               <div class="form-check"><input type="checkbox" id="set-auto-lan" /><label for="set-auto-lan">Auto-detect &amp; scan when LAN cable/network is attached</label></div>
-              <div class="form-check"><input type="checkbox" id="set-alert-down" /><label for="set-alert-down">Alert when device/router goes offline</label></div>
+              <div class="form-check"><input type="checkbox" id="set-alert-down" /><label for="set-alert-down">Alert when network is down / ping problem occurs</label></div>
               <div class="form-check"><input type="checkbox" id="set-alert-slow" /><label for="set-alert-slow">Alert when latency exceeds threshold</label></div>
               <div class="form-check"><input type="checkbox" id="set-alert-recovery" /><label for="set-alert-recovery">Send recovery email when device comes back online</label></div>
               <div class="form-check"><input type="checkbox" id="set-esc-enabled" /><label for="set-esc-enabled">Auto-escalate unacknowledged critical incidents</label></div>

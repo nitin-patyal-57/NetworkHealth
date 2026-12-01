@@ -385,6 +385,27 @@ async function saveScanResults(subnet, results, networkId = '', gatewayIp = '', 
     );
   }
 
+  // Classify previously registered devices in this network that did not respond during the scan
+  if (networkId) {
+    const existingNetDevs = await all('SELECT * FROM devices WHERE network_id = ? AND is_monitored = 1', [networkId]);
+    const missingDevs = existingNetDevs.filter(d => !aliveMap.has(d.ip_address));
+    if (missingDevs.length > 0) {
+      const settings = await getSettingsMap();
+      const gatewayMissing = Boolean(routerIp && !aliveMap.has(routerIp));
+      const massDrop = existingNetDevs.length >= 10 && (missingDevs.length / existingNetDevs.length) >= 0.7;
+      const subnetNetworkDown = gatewayMissing || massDrop;
+      const reason = gatewayMissing
+        ? `Gateway (${routerIp}) / network unreachable`
+        : (massDrop ? 'Subnet network / switch down' : 'Not responding to ping / TCP');
+      for (const dev of missingDevs) {
+        const isInfra = (dev.alert_mode || 'always') === 'always';
+        await handleDeviceTransition(dev, { alive: false, ms: 0, issueReason: reason }, settings, {
+          forceNetworkDown: subnetNetworkDown || isInfra
+        });
+      }
+    }
+  }
+
   const summary = { scanId, networkId, subnet, total: results.length, online: aliveResults.length };
   broadcast('scan_complete', summary);
   return summary;
@@ -497,7 +518,7 @@ function shouldAlertForDevice(device, settings) {
   return true;
 }
 
-async function handleDeviceTransition(device, { alive, ms, issueReason }, settingsCache = null) {
+async function handleDeviceTransition(device, { alive, ms, issueReason }, settingsCache = null, { forceNetworkDown = false } = {}) {
   const settings = settingsCache || await getSettingsMap();
   const now = new Date().toISOString();
 
@@ -619,12 +640,14 @@ async function handleDeviceTransition(device, { alive, ms, issueReason }, settin
     if (parentRow && parentRow.status === 'offline') parentOffline = true;
   }
 
-  // If device is configured as 'presence' (employee PC/phone) or outside shift hours, mark as 'standby' (Powered Off) instead of outage
-  const downState = alertAllowed ? 'offline' : 'standby';
+  // If upstream parent router/switch is down OR subnet network outage is detected -> Network Down ('offline')
+  // Otherwise non-critical 'presence' / out-of-shift PCs that stopped replying -> Device Offline ('standby')
+  const isNetworkDown = alertAllowed || parentOffline || forceNetworkDown;
+  const downState = isNetworkDown ? 'offline' : 'standby';
   const newStatus = confirmedDown ? downState : (prevStatus === 'unknown' ? downState : prevStatus);
   const downtimeStart = (confirmedDown && alertAllowed) ? (device.downtime_started_at || now) : (device.downtime_started_at || '');
-  const nextChecks = alertAllowed ? totalChecks : (device.uptime_checks || 0);
-  const nextSuccess = alertAllowed ? totalSuccess : (device.uptime_success || 0);
+  const nextChecks = (alertAllowed && !parentOffline) ? totalChecks : (device.uptime_checks || 0);
+  const nextSuccess = (alertAllowed && !parentOffline) ? totalSuccess : (device.uptime_success || 0);
 
   await run(
     `UPDATE devices SET
@@ -654,12 +677,12 @@ async function handleDeviceTransition(device, { alive, ms, issueReason }, settin
       const impactedCount = await countDownstreamDevices(device.device_id);
       const alertId = 'ALT-' + Date.now() + '-' + Math.floor(Math.random() * 1000);
       const impactText = impactedCount > 0 ? ` — impacts ${impactedCount} downstream device(s)` : '';
-      const reason = (issueReason || 'not responding to ping') + impactText;
-      const message = `[${device.zone || 'General'}] ${(device.type || 'device').toUpperCase()} "${device.name}" (${device.ip_address}) is OFFLINE — ${reason}`;
+      const reason = (issueReason || 'ping problem / network unreachable') + impactText;
+      const message = `[${device.zone || 'General'}] ${(device.type || 'device').toUpperCase()} "${device.name}" (${device.ip_address}) — NETWORK DOWN / PING PROBLEM (${reason})`;
 
       const emailResult = await dispatchDeviceEmail(device, 'device_down', {
-        title: `CRITICAL ALERT: [${device.zone || 'General'}] ${device.name} (${device.ip_address}) is DOWN`,
-        severityLabel: device.criticality === 'critical' ? 'CRITICAL OUTAGE' : 'DEVICE DOWN',
+        title: `NETWORK DOWN / PING PROBLEM: [${device.zone || 'General'}] ${device.name} (${device.ip_address})`,
+        severityLabel: device.criticality === 'critical' ? 'CRITICAL NETWORK OUTAGE' : 'NETWORK / PING PROBLEM',
         color: '#dc2626',
         reason,
         ms: 0
@@ -718,7 +741,7 @@ async function checkHttpEndpoint(url, timeoutMs = 2500) {
   }
 }
 
-async function checkDevice(device, settingsCache = null) {
+async function checkDevice(device, settingsCache = null, arpMap = null) {
   const settings = settingsCache || await getSettingsMap();
   const timeout = parseInt(settings.ping_timeout || '2000', 10);
   const pingResult = await pingIp(device.ip_address, timeout);
@@ -726,7 +749,7 @@ async function checkDevice(device, settingsCache = null) {
 
   let alive = pingResult.alive;
   let ms = pingResult.ms;
-  let issueReason = pingResult.alive ? '' : 'not responding to ping';
+  let issueReason = pingResult.alive ? '' : 'Ping problem / host unreachable';
 
   if (checkPort > 0) {
     const portResult = await checkTcpPort(device.ip_address, checkPort, timeout);
@@ -739,7 +762,18 @@ async function checkDevice(device, settingsCache = null) {
       ms = 0;
       issueReason = pingResult.alive
         ? `TCP port ${checkPort} unreachable`
-        : `Host offline & TCP port ${checkPort} unreachable`;
+        : `Network/Ping unreachable & TCP port ${checkPort} closed`;
+    }
+  } else if (!alive && arpMap && !(device.http_url && device.http_url.trim())) {
+    const mac = arpMap.get(device.ip_address);
+    if (mac && mac !== 'FF:FF:FF:FF:FF:FF' && !mac.startsWith('01:00:5E') && !mac.startsWith('33:33:')) {
+      alive = true;
+      ms = 1;
+      issueReason = '';
+      if (!device.mac_address) {
+        const v = lookupMacVendor(mac);
+        await run('UPDATE devices SET mac_address = ?, vendor = CASE WHEN vendor="" THEN ? ELSE vendor END WHERE device_id = ?', [mac, v, device.device_id]);
+      }
     }
   }
 
@@ -831,11 +865,19 @@ async function runMonitoringSweep({ fullSweep = false } = {}) {
     );
   }
 
+  const arpMap = await getArpTable();
   const rawRecords = [];
   await runWithConcurrency(targetDevices, concurrency, async (d, idx) => {
     try {
-      const res = await checkDevice(d, settings);
+      const res = await checkDevice(d, settings, arpMap);
       const dev = res.updatedDevice || d;
+      const stateLabel = res.status === 'online'
+        ? 'Online'
+        : res.status === 'standby'
+          ? 'Offline'
+          : res.status === 'offline'
+            ? 'Network Down / Ping Problem'
+            : res.status;
       rawRecords[idx] = {
         device_id: dev.device_id,
         name: dev.name,
@@ -844,6 +886,7 @@ async function runMonitoringSweep({ fullSweep = false } = {}) {
         zone: dev.zone || 'General',
         criticality: dev.criticality || 'normal',
         status: res.status,
+        state_label: stateLabel,
         alive: Boolean(res.alive),
         response_ms: res.ms || 0,
         check_port: dev.check_port || 0,

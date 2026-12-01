@@ -473,7 +473,7 @@ function renderZones(zones, activeAlerts) {
         <div class="zone-card ${z.offline > 0 ? 'has-outage' : ''}">
           <div class="zone-card-top">
             <h4>${escapeHtml(z.zone)}</h4>
-            <span class="status-pill ${z.offline > 0 ? 'offline' : 'online'}">${z.offline > 0 ? `${z.offline} DOWN` : 'HEALTHY'}</span>
+            <span class="status-pill ${z.offline > 0 ? 'offline' : 'online'}">${z.offline > 0 ? `${z.offline} NET DOWN` : 'HEALTHY'}</span>
           </div>
           <div class="zone-bar">
             <div class="zone-bar-online" style="width:${pOn}%"></div>
@@ -772,7 +772,7 @@ function renderNetworkMap() {
     const statusClass = d.status === 'maintenance' ? 'status-maintenance' : d.status === 'standby' ? 'status-standby' : d.status === 'offline' ? 'status-offline' : isSlow ? 'status-warning' : d.status === 'online' ? 'status-online' : '';
     const statusColor = d.status === 'maintenance' ? '#a855f7' : d.status === 'standby' ? '#64748b' : d.status === 'offline' ? '#ef4444' : isSlow ? '#f59e0b' : d.status === 'online' ? '#22c55e' : '#94a3b8';
     const filterAttr = useGlowFilter ? (d.status === 'offline' ? 'url(#glow-red)' : d.status === 'online' ? 'url(#glow-green)' : '') : '';
-    const latencyLabel = d.status === 'maintenance' ? 'MAINT' : d.status === 'standby' ? 'OFFLINE' : d.status === 'online' ? `${d.response_ms}ms` : d.status === 'offline' ? 'DOWN' : 'WAIT';
+    const latencyLabel = d.status === 'maintenance' ? 'MAINT' : d.status === 'standby' ? 'OFFLINE' : d.status === 'online' ? `${d.response_ms}ms` : d.status === 'offline' ? 'NET DOWN' : 'WAIT';
     const kidsCount = childCountMap.get(d.device_id) || 0;
     const isCollapsed = state.collapsedNodes.has(d.device_id);
 
@@ -971,7 +971,7 @@ function populateInspector(dev) {
   const slowMs = parseInt(state.settings.slow_threshold_ms || '350', 10);
   const isSlow = dev.status === 'online' && dev.response_ms > slowMs;
   const pill = document.getElementById('insp-status-badge');
-  pill.textContent = isSlow ? 'slow' : dev.status === 'standby' ? 'offline (off)' : dev.status === 'offline' ? 'down' : dev.status === 'online' ? 'online (working)' : dev.status;
+  pill.textContent = isSlow ? 'high ping' : dev.status === 'standby' ? 'offline' : dev.status === 'offline' ? 'network down / ping problem' : dev.status === 'online' ? 'online' : dev.status;
   pill.className = `status-pill ${isSlow ? 'warning' : dev.status}`;
 
   document.getElementById('insp-id').value = dev.device_id;
@@ -1168,7 +1168,7 @@ function renderNetworks() {
         <span>Gateway: <strong class="mono">${escapeHtml(n.gateway_ip || 'Auto')}</strong></span>
         <span>Devices: <strong>${n.device_count || 0}</strong></span>
         <span style="color:#4ade80;">Online: <strong>${n.online_count || 0}</strong></span>
-        <span style="color:#f87171;">Down: <strong>${n.offline_count || 0}</strong></span>
+        <span style="color:#f87171;">Net Down: <strong>${n.offline_count || 0}</strong></span>
       </div>
       <div class="muted small">Last scan: ${formatTime(n.last_scanned_at)}</div>
       <div class="network-actions">
@@ -1279,7 +1279,7 @@ function renderDevicesTable() {
   }
 
   tbody.innerHTML = slice.map(d => {
-    const statusLabel = d.status === 'online' ? 'Online' : d.status === 'standby' ? 'Offline' : d.status === 'offline' ? 'Down' : d.status;
+    const statusLabel = d.status === 'online' ? 'Online' : d.status === 'standby' ? 'Offline' : d.status === 'offline' ? 'Network Down / Ping Problem' : d.status;
     return `
     <tr>
       <td><span class="status-pill ${d.status}">${escapeHtml(statusLabel)}</span></td>
@@ -1771,7 +1771,7 @@ function renderPerformanceTable() {
     <tr>
       <td><span class="health-badge ${escapeHtml(d.healthGrade)}">${escapeHtml(d.healthGrade.replace('_', ' '))}</span><div class="muted small">Score ${d.problemScore}</div></td>
       <td><strong>${escapeHtml(d.name)}</strong><div class="mono small muted">${escapeHtml(d.ip_address)} • ${escapeHtml(d.zone || 'General')}</div></td>
-      <td><strong>${d.availabilityPct}%</strong> <span class="muted small">(${d.onlineCount}/${d.samples} up)</span><div class="small" style="color:${d.downCount > 0 ? '#f87171' : '#94a3b8'}">${d.downCount} down, ${d.slowCount} slow, ${d.standbyCount} off</div></td>
+      <td><strong>${d.availabilityPct}%</strong> <span class="muted small">(${d.onlineCount}/${d.samples} up)</span><div class="small" style="color:${d.downCount > 0 ? '#f87171' : '#94a3b8'}">${d.downCount} net/ping down, ${d.slowCount} slow, ${d.standbyCount} offline</div></td>
       <td>${d.flapCount}</td>
       <td>${d.avgMs} ms / <strong>${d.maxMs} ms</strong></td>
       <td class="small">${escapeHtml(d.recommendation)}</td>

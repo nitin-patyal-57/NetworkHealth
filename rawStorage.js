@@ -241,14 +241,14 @@ function analyzePerformance({ date = '', days = 1, slowThresholdMs = 350 } = {})
     let recommendation = 'Operating normally.';
     if (d.downCount >= 3 && failureRatePct >= 40) {
       healthGrade = 'NEEDS_FIX';
-      recommendation = `Continuous outage (${d.downCount}/${activeSamples} failed checks: ${d.lastIssue || 'no reply'}). Inspect power, cable/switch port, or hardware.`;
+      recommendation = `Continuous network/ping problem (${d.downCount}/${activeSamples} failed checks: ${d.lastIssue || 'ping unreachable'}). Inspect cable, switch port, or network interface.`;
     } else if (d.downCount > 0 || d.flapCount >= 2 || slowRatePct >= 40) {
       healthGrade = 'UNSTABLE';
       const reasons = [];
-      if (d.downCount > 0) reasons.push(`${d.downCount} drop(s)`);
+      if (d.downCount > 0) reasons.push(`${d.downCount} network/ping drop(s)`);
       if (d.flapCount >= 2) reasons.push(`${d.flapCount} flap(s)`);
       if (slowRatePct >= 40) reasons.push(`high latency (avg ${avgMs}ms)`);
-      recommendation = `Intermittent problem (${reasons.join(', ')}). Check Wi-Fi signal, switch port, or duplex/load.`;
+      recommendation = `Intermittent network/ping problem (${reasons.join(', ')}). Check Wi-Fi signal, switch port, or duplex/load.`;
     }
 
     return {
