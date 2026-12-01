@@ -453,7 +453,7 @@ function populateDropdowns(excludeId = '') {
 function switchView(viewName) {
   document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.view === viewName));
   document.querySelectorAll('.view-section').forEach(s => s.classList.toggle('active', s.id === `view-${viewName}`));
-  if (viewName === 'map') renderNetworkMap();
+  if (viewName === 'map') { renderNetworkMap(); fitMapToScreen(); }
   if (viewName === 'alerts') loadAlerts();
   if (viewName === 'performance') loadPerformanceAnalysis();
 }
@@ -570,6 +570,15 @@ function getFilteredMapDevices() {
   return devs.filter(d => !isHiddenByCollapse(d.device_id));
 }
 
+const MAP_NODE_W = 204;
+const MAP_NODE_H = 84;
+
+function ipSortValue(ip) {
+  const parts = String(ip || '').split('.').map(Number);
+  if (parts.length !== 4 || parts.some(Number.isNaN)) return 0;
+  return (((parts[0] * 256 + parts[1]) * 256 + parts[2]) * 256) + parts[3];
+}
+
 function computeDefaultPositions(devices) {
   const placed = new Map();
   const count = devices.length;
@@ -584,19 +593,20 @@ function computeDefaultPositions(devices) {
       childrenMap.get(d.parent_device_id).push(d);
     }
   }
+  for (const list of childrenMap.values()) {
+    list.sort((a, b) => (a.zone || '').localeCompare(b.zone || '') || ipSortValue(a.ip_address) - ipSortValue(b.ip_address));
+  }
 
-  // Adaptive diagram layout based on total device count:
-  // - Small fleets (<= 16): horizontal hierarchical tree
-  // - Medium fleets (17..80): hybrid tree + 4-column leaf grids under each router/switch
-  // - Large fleets (> 80, e.g. 800+): compact zone/parent cluster flow grids (8 columns per cluster)
-  const gapX = 205;
-  const gapY = 125;
+  // Generous card spacing + center spine corridor so backbone links never cross over cards
+  const gapX = 236;
+  const gapY = 140;
+  const spineGap = 44;
 
-  if (count <= 16) {
+  if (count <= 8) {
     let cursorX = 60;
     function layoutTree(node, depth) {
       const kids = childrenMap.get(node.device_id) || [];
-      const y = 60 + depth * 145;
+      const y = 60 + depth * gapY;
       if (kids.length === 0) {
         placed.set(node.device_id, { x: cursorX, y });
         cursorX += gapX;
@@ -607,14 +617,14 @@ function computeDefaultPositions(devices) {
       placed.set(node.device_id, { x: avgX, y });
       return avgX;
     }
-    roots.forEach(r => { layoutTree(r, 0); cursorX += 40; });
+    roots.forEach(r => { layoutTree(r, 0); cursorX += 50; });
   } else {
     const leafCols = count <= 80 ? 4 : 8;
     let cursorX = 60;
 
     function layoutCluster(node, depth) {
       const kids = childrenMap.get(node.device_id) || [];
-      const y = 60 + depth * 140;
+      const y = 60 + depth * gapY;
       const branchKids = kids.filter(k => (childrenMap.get(k.device_id) || []).length > 0);
       const leafKids = kids.filter(k => (childrenMap.get(k.device_id) || []).length === 0);
 
@@ -633,29 +643,43 @@ function computeDefaultPositions(devices) {
         });
       }
 
+      let gridCenterX = null;
       if (leafKids.length > 0) {
         const cols = Math.min(leafCols, leafKids.length);
-        const gridStartX = branchKids.length > 0 ? cursorX + 20 : startX;
-        const leafStartY = branchKids.length > 0 ? maxBranchY + 135 : y + 135;
+        const multiRowEven = cols >= 2 && cols % 2 === 0 && leafKids.length > cols;
+        const midCol = cols / 2;
+        const gridStartX = branchKids.length > 0 ? cursorX + 30 : startX;
+        const leafStartY = branchKids.length > 0 ? maxBranchY + gapY : y + gapY;
+
+        let minBlockX = Infinity;
+        let maxBlockX = -Infinity;
         leafKids.forEach((lk, idx) => {
           const col = idx % cols;
           const row = Math.floor(idx / cols);
-          placed.set(lk.device_id, { x: gridStartX + col * gapX, y: leafStartY + row * gapY });
+          const corridorShift = multiRowEven ? (col >= midCol ? spineGap : 0) : 0;
+          const x = gridStartX + col * gapX + corridorShift;
+          const cy = leafStartY + row * gapY;
+          placed.set(lk.device_id, { x, y: cy });
+          if (x < minBlockX) minBlockX = x;
+          if (x > maxBlockX) maxBlockX = x;
         });
-        cursorX = Math.max(cursorX, gridStartX + cols * gapX);
+
+        gridCenterX = Math.round((minBlockX + maxBlockX) / 2);
+        cursorX = Math.max(cursorX, maxBlockX + gapX);
       }
 
       const spanEndX = Math.max(startX, cursorX - gapX);
-      const centerX = Math.round((startX + spanEndX) / 2);
+      const centerX = gridCenterX !== null && branchKids.length === 0
+        ? gridCenterX
+        : Math.round((startX + spanEndX) / 2);
       placed.set(node.device_id, { x: centerX, y });
       return { centerX, maxY: maxBranchY };
     }
 
-    // Separate hierarchy hubs from standalone unparented devices so 800 orphan nodes still stack into Zone grids cleanly
     const hierarchyRoots = roots.filter(r => (childrenMap.get(r.device_id) || []).length > 0);
     const orphanRoots = roots.filter(r => (childrenMap.get(r.device_id) || []).length === 0);
 
-    hierarchyRoots.forEach(r => { layoutCluster(r, 0); cursorX += 60; });
+    hierarchyRoots.forEach(r => { layoutCluster(r, 0); cursorX += 70; });
 
     if (orphanRoots.length > 0) {
       const byZone = new Map();
@@ -664,8 +688,8 @@ function computeDefaultPositions(devices) {
         if (!byZone.has(z)) byZone.set(z, []);
         byZone.get(z).push(d);
       }
-      let gridY = hierarchyRoots.length > 0 ? Math.max(...Array.from(placed.values()).map(p => p.y), 60) + 170 : 60;
-      const cols = count <= 80 ? 5 : 8;
+      let gridY = hierarchyRoots.length > 0 ? Math.max(...Array.from(placed.values()).map(p => p.y), 60) + gapY + 40 : 60;
+      const cols = count <= 80 ? 4 : 8;
       for (const [, list] of byZone.entries()) {
         list.forEach((d, idx) => {
           placed.set(d.device_id, {
@@ -673,7 +697,7 @@ function computeDefaultPositions(devices) {
             y: gridY + Math.floor(idx / cols) * gapY
           });
         });
-        gridY += (Math.ceil(list.length / cols)) * gapY + 60;
+        gridY += (Math.ceil(list.length / cols)) * gapY + 55;
       }
     }
   }
@@ -698,14 +722,14 @@ function fitMapToScreen() {
     const y = d.pos_y !== null && d.pos_y !== undefined ? Number(d.pos_y) : def.y;
     if (x < minX) minX = x;
     if (y < minY) minY = y;
-    if (x + 180 > maxX) maxX = x + 180;
-    if (y + 76 > maxY) maxY = y + 76;
+    if (x + MAP_NODE_W > maxX) maxX = x + MAP_NODE_W;
+    if (y + MAP_NODE_H > maxY) maxY = y + MAP_NODE_H;
   });
   const cw = Math.max(300, container.clientWidth || 900);
   const ch = Math.max(250, container.clientHeight || 600);
-  const bw = Math.max(200, maxX - minX + 80);
-  const bh = Math.max(120, maxY - minY + 80);
-  const scale = Math.min(1.1, Math.max(0.12, Math.min(cw / bw, ch / bh)));
+  const bw = Math.max(220, maxX - minX + 90);
+  const bh = Math.max(140, maxY - minY + 90);
+  const scale = Math.min(1.05, Math.max(0.12, Math.min(cw / bw, ch / bh)));
   state.map.scale = Number(scale.toFixed(2));
   state.map.tx = Math.round((cw - (maxX - minX) * state.map.scale) / 2 - minX * state.map.scale);
   state.map.ty = Math.round((ch - (maxY - minY) * state.map.scale) / 2 - minY * state.map.scale);
@@ -744,35 +768,113 @@ function renderNetworkMap() {
     });
   });
 
-  const nodeW = 180;
-  const nodeH = 76;
+  const nodeW = MAP_NODE_W;
+  const nodeH = MAP_NODE_H;
   const slowMs = parseInt(state.settings.slow_threshold_ms || '350', 10);
+  const deviceById = new Map(devices.map(d => [d.device_id, d]));
 
+  // Clean orthogonal backbone + row bus routing (zero wires crossing device cards)
+  const childrenByParent = new Map();
   devices.forEach(d => {
     if (d.parent_device_id && posMap.has(d.parent_device_id)) {
-      const p1 = posMap.get(d.parent_device_id);
-      const p2 = posMap.get(d.device_id);
-      const parentDev = devices.find(x => x.device_id === d.parent_device_id);
-      const isDown = d.status === 'offline' || parentDev?.status === 'offline';
-      const x1 = p1.x + nodeW / 2, y1 = p1.y + nodeH;
-      const x2 = p2.x + nodeW / 2, y2 = p2.y;
-      const midY = (y1 + y2) / 2;
-      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      path.setAttribute('d', `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`);
-      path.setAttribute('class', `map-link ${isDown ? 'offline' : 'online'}`);
-      path.setAttribute('marker-end', isDown ? 'url(#flow-arrow-down)' : 'url(#flow-arrow)');
-      linksLayer.appendChild(path);
+      if (!childrenByParent.has(d.parent_device_id)) childrenByParent.set(d.parent_device_id, []);
+      childrenByParent.get(d.parent_device_id).push(d);
     }
   });
 
-  const useGlowFilter = devices.length <= 100;
+  const appendLinkPath = (dAttr, cls, arrow = true) => {
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', dAttr);
+    path.setAttribute('class', cls);
+    if (arrow) path.setAttribute('marker-end', cls.includes('offline') ? 'url(#flow-arrow-down)' : 'url(#flow-arrow)');
+    linksLayer.appendChild(path);
+  };
+
+  for (const [parentId, kids] of childrenByParent.entries()) {
+    const p1 = posMap.get(parentId);
+    const parentDev = deviceById.get(parentId);
+    const px = p1.x + nodeW / 2;
+    const py = p1.y + nodeH;
+
+    // Group kids into visual rows (within 25px Y tolerance)
+    const sortedKids = [...kids].sort((a, b) => posMap.get(a.device_id).y - posMap.get(b.device_id).y || posMap.get(a.device_id).x - posMap.get(b.device_id).x);
+    const rows = [];
+    for (const k of sortedKids) {
+      const ky = posMap.get(k.device_id).y;
+      const last = rows[rows.length - 1];
+      if (last && Math.abs(last.y - ky) <= 25) {
+        last.items.push(k);
+      } else {
+        rows.push({ y: ky, items: [k] });
+      }
+    }
+
+    if (rows.length === 1) {
+      // Single horizontal tier below parent: clean T-bus
+      const row = rows[0];
+      const railY = Math.round((py + row.y) / 2);
+      const xs = row.items.map(k => posMap.get(k.device_id).x + nodeW / 2);
+      const minX = Math.min(px, ...xs);
+      const maxX = Math.max(px, ...xs);
+      const parentDown = parentDev?.status === 'offline';
+
+      appendLinkPath(`M ${px} ${py} L ${px} ${railY}`, `map-link trunk ${parentDown ? 'offline' : 'online'}`, false);
+      if (maxX > minX) {
+        appendLinkPath(`M ${minX} ${railY} L ${maxX} ${railY}`, `map-link ${parentDown ? 'offline' : 'online'}`, false);
+      }
+      for (const k of row.items) {
+        const p2 = posMap.get(k.device_id);
+        const kx = p2.x + nodeW / 2;
+        const isDown = k.status === 'offline' || parentDown;
+        appendLinkPath(`M ${kx} ${railY} L ${kx} ${p2.y - 2}`, `map-link ${isDown ? 'offline' : 'online'}`, true);
+      }
+    } else {
+      // Multi-row cluster: choose a vertical spine X that never overlaps any child card
+      let spineX = px;
+      const overlapsCard = kids.some(k => {
+        const cx = posMap.get(k.device_id).x;
+        return spineX >= cx - 10 && spineX <= cx + nodeW + 10;
+      });
+      if (overlapsCard) {
+        const minCardX = Math.min(...kids.map(k => posMap.get(k.device_id).x));
+        spineX = minCardX - 24;
+      }
+
+      const firstRailY = Math.min(py + 22, rows[0].y - 26);
+      const lastRailY = rows[rows.length - 1].y - 26;
+      const parentDown = parentDev?.status === 'offline';
+
+      // Vertical backbone trunk from parent down the clear spine lane
+      const trunkPath = spineX === px
+        ? `M ${px} ${py} L ${px} ${lastRailY}`
+        : `M ${px} ${py} L ${px} ${firstRailY} L ${spineX} ${firstRailY} L ${spineX} ${lastRailY}`;
+      appendLinkPath(trunkPath, `map-link trunk ${parentDown ? 'offline' : 'online'}`, false);
+
+      // Horizontal distribution rails above each row + short clean drops into card tops
+      for (const row of rows) {
+        const railY = row.y - 26;
+        const rowXs = row.items.map(k => posMap.get(k.device_id).x + nodeW / 2);
+        const rowMinX = Math.min(spineX, ...rowXs);
+        const rowMaxX = Math.max(spineX, ...rowXs);
+        appendLinkPath(`M ${rowMinX} ${railY} L ${rowMaxX} ${railY}`, `map-link ${parentDown ? 'offline' : 'online'}`, false);
+
+        for (const k of row.items) {
+          const p2 = posMap.get(k.device_id);
+          const kx = p2.x + nodeW / 2;
+          const isDown = k.status === 'offline' || parentDown;
+          appendLinkPath(`M ${kx} ${railY} L ${kx} ${p2.y - 2}`, `map-link ${isDown ? 'offline' : 'online'}`, true);
+        }
+      }
+    }
+  }
+
   devices.forEach(d => {
     const pos = posMap.get(d.device_id);
     const isSlow = d.status === 'online' && d.response_ms > slowMs;
     const statusClass = d.status === 'maintenance' ? 'status-maintenance' : d.status === 'standby' ? 'status-standby' : d.status === 'offline' ? 'status-offline' : isSlow ? 'status-warning' : d.status === 'online' ? 'status-online' : '';
-    const statusColor = d.status === 'maintenance' ? '#a855f7' : d.status === 'standby' ? '#64748b' : d.status === 'offline' ? '#ef4444' : isSlow ? '#f59e0b' : d.status === 'online' ? '#22c55e' : '#94a3b8';
-    const filterAttr = useGlowFilter ? (d.status === 'offline' ? 'url(#glow-red)' : d.status === 'online' ? 'url(#glow-green)' : '') : '';
-    const latencyLabel = d.status === 'maintenance' ? 'MAINT' : d.status === 'standby' ? 'OFFLINE' : d.status === 'online' ? `${d.response_ms}ms` : d.status === 'offline' ? 'NET DOWN' : 'WAIT';
+    const statusColor = d.status === 'maintenance' ? '#c084fc' : d.status === 'standby' ? '#94a3b8' : d.status === 'offline' ? '#f87171' : isSlow ? '#fbbf24' : d.status === 'online' ? '#4ade80' : '#94a3b8';
+    const badgeBg = d.status === 'maintenance' ? 'rgba(168,85,247,0.16)' : d.status === 'standby' ? 'rgba(100,116,139,0.2)' : d.status === 'offline' ? 'rgba(239,68,68,0.16)' : isSlow ? 'rgba(245,158,11,0.16)' : d.status === 'online' ? 'rgba(34,197,94,0.14)' : 'rgba(148,163,184,0.14)';
+    const latencyLabel = d.status === 'maintenance' ? 'MAINT' : d.status === 'standby' ? 'OFFLINE' : d.status === 'offline' ? 'NET DOWN' : isSlow ? `${d.response_ms}ms` : d.status === 'online' ? `${d.response_ms}ms` : 'WAIT';
     const kidsCount = childCountMap.get(d.device_id) || 0;
     const isCollapsed = state.collapsedNodes.has(d.device_id);
 
@@ -781,19 +883,21 @@ function renderNetworkMap() {
     g.setAttribute('transform', `translate(${pos.x}, ${pos.y})`);
 
     g.innerHTML = `
-      <rect class="node-card" width="${nodeW}" height="${nodeH}" ${filterAttr ? `filter="${filterAttr}"` : ''}></rect>
-      <circle cx="16" cy="21" r="5" fill="${statusColor}"></circle>
-      <g transform="translate(26, 10) scale(0.82)" stroke="#93c5fd" stroke-width="1.8" fill="none"><path d="${getNodeIconPath(d.type)}"></path></g>
-      <text x="50" y="23" fill="#f1f5f9" font-size="12" font-weight="700">${escapeHtml(d.name.slice(0, 15))}</text>
-      ${d.criticality === 'critical' ? `<text x="${nodeW - 14}" y="22" text-anchor="end" fill="#fbbf24" font-size="11">★</text>` : ''}
-      <text x="12" y="42" fill="#94a3b8" font-size="10.5" font-family="monospace">${escapeHtml(d.ip_address)}</text>
-      <text x="12" y="61" fill="#60a5fa" font-size="10">${escapeHtml((d.zone || 'General').slice(0, 16))}</text>
-      <rect x="${nodeW - 54}" y="48" width="44" height="18" rx="5" fill="rgba(15,23,42,0.85)" stroke="${statusColor}" stroke-width="1"></rect>
-      <text x="${nodeW - 32}" y="60" text-anchor="middle" fill="${statusColor}" font-size="9.5" font-weight="700">${latencyLabel}</text>
+      <rect class="node-card" width="${nodeW}" height="${nodeH}"></rect>
+      <rect x="0" y="6" width="4" height="${nodeH - 12}" rx="2" fill="${statusColor}"></rect>
+      <circle cx="17" cy="22" r="4.5" fill="${statusColor}"></circle>
+      <g transform="translate(27, 11) scale(0.8)" stroke="#93c5fd" stroke-width="1.8" fill="none"><path d="${getNodeIconPath(d.type)}"></path></g>
+      <text x="50" y="25" fill="#f8fafc" font-size="12.5" font-weight="700">${escapeHtml(d.name.slice(0, 17))}</text>
+      ${d.criticality === 'critical' ? `<text x="${nodeW - 12}" y="24" text-anchor="end" fill="#fbbf24" font-size="11.5">★</text>` : ''}
+      <text x="14" y="45" fill="#94a3b8" font-size="11" font-family="monospace">${escapeHtml(d.ip_address)}</text>
+      <line x1="12" y1="53" x2="${nodeW - 12}" y2="53" stroke="rgba(148,163,184,0.12)" stroke-width="1"></line>
+      <text x="14" y="70" fill="#7dd3fc" font-size="10.5">${escapeHtml((d.zone || 'General').slice(0, 14))}</text>
+      <rect x="${nodeW - 76}" y="57" width="66" height="19" rx="5" fill="${badgeBg}" stroke="${statusColor}" stroke-width="0.9"></rect>
+      <text x="${nodeW - 43}" y="70" text-anchor="middle" fill="${statusColor}" font-size="9.5" font-weight="700">${latencyLabel}</text>
       ${kidsCount > 0 ? `
-        <g class="collapse-btn" transform="translate(${nodeW / 2 - 14}, ${nodeH - 9})" style="cursor:pointer;">
-          <rect width="28" height="16" rx="8" fill="#1e293b" stroke="#475569"></rect>
-          <text x="14" y="11" text-anchor="middle" fill="#cbd5e1" font-size="10" font-weight="700">${isCollapsed ? `+${kidsCount}` : '-'}</text>
+        <g class="collapse-btn" transform="translate(${nodeW / 2 - 15}, ${nodeH - 8})" style="cursor:pointer;">
+          <rect width="30" height="16" rx="8" fill="#1e293b" stroke="#475569"></rect>
+          <text x="15" y="11" text-anchor="middle" fill="#cbd5e1" font-size="10" font-weight="700">${isCollapsed ? `+${kidsCount}` : '−'}</text>
         </g>` : ''}
     `;
 
