@@ -171,20 +171,25 @@
           </div>
         </div>
 
-        <!-- Executive Live Network Flow Chart -->
-        <div class="card" id="dash-flowchart-card">
-          <div class="card-head-row">
+        <!-- Executive Live Network Flow & Health Matrix -->
+        <div class="card dash-hero-card" id="dash-flowchart-card">
+          <div class="card-head-row" style="margin-bottom:14px;">
             <div>
-              <h3>Live Network Architecture Flow Chart</h3>
-              <p class="muted small" style="margin:2px 0 0;">Core Gateway &#8594; Subnet Segment Pods &#8594; Live Status Distribution. Click any Segment Pod to inspect its devices.</p>
+              <h3 style="font-size:16px;">Live Network Architecture &amp; Fleet Pulse</h3>
+              <p class="muted small" style="margin:2px 0 0;">Real-time flow from Core Gateway across every connected endpoint</p>
             </div>
             <div class="header-actions">
-              <span id="dash-flow-summary" class="muted small">Loading topology...</span>
-              <button id="dash-open-flowchart-btn" class="btn btn-primary btn-sm">Open Interactive Flowchart</button>
+              <span id="dash-flow-summary" class="flow-summary-chip">Loading topology...</span>
+              <button id="dash-open-flowchart-btn" class="btn btn-primary btn-sm">Open Full Topology</button>
             </div>
           </div>
-          <div id="dash-flowchart-wrap" class="dash-flowchart-wrap">
-            <svg id="dash-flowchart-svg" class="dash-flowchart-svg"></svg>
+          <div id="dash-flow-host" class="dash-flow-host"></div>
+          <div class="matrix-section">
+            <div class="matrix-head">
+              <span class="muted small"><strong style="color:#e2e8f0;">Live Fleet Heatmap</strong> — hover any tile for IP &amp; ping, click to inspect</span>
+              <span id="matrix-hover-preview" class="mono small" style="color:#93c5fd;">Point to a device tile...</span>
+            </div>
+            <div id="dash-device-matrix" class="dash-device-matrix"></div>
           </div>
         </div>
 

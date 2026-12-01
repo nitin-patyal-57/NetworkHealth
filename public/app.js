@@ -789,7 +789,7 @@ function buildSegmentPods(leafDevs, parentId, podSize = 24) {
         parentId,
         index: idx,
         zone,
-        title: totalChunks > 1 ? `${zone} • Block ${c + 1}` : zone,
+        title: totalChunks > 1 ? `${zone.slice(0, 12)} #${c + 1}` : zone,
         subtitle: `${shortRange} (${slice.length} devices)`,
         devices: slice,
         onlineCount: on,
@@ -804,186 +804,136 @@ function buildSegmentPods(leafDevs, parentId, podSize = 24) {
 }
 
 function renderDashboardFlowchart() {
-  const svg = document.getElementById('dash-flowchart-svg');
+  const hostEl = document.getElementById('dash-flow-host');
+  const matrixEl = document.getElementById('dash-device-matrix');
   const sumEl = document.getElementById('dash-flow-summary');
-  if (!svg) return;
-  svg.innerHTML = '';
+  const previewEl = document.getElementById('matrix-hover-preview');
+  if (!hostEl || !matrixEl) return;
 
   const devs = state.devices || [];
+  const slowMs = parseInt(state.settings?.slow_threshold_ms || '350', 10);
+  const onDevs = devs.filter(d => d.status === 'online');
+  const ndDevs = devs.filter(d => d.status === 'net_down');
+  const offDevs = devs.filter(d => d.status === 'offline');
+  const slowCount = onDevs.filter(d => d.response_ms > slowMs).length;
+  const latVals = onDevs.filter(d => d.response_ms > 0).map(d => d.response_ms);
+  const avgLatency = latVals.length ? Math.round(latVals.reduce((a, b) => a + b, 0) / latVals.length) : 0;
+
   if (sumEl) {
-    const on = devs.filter(d => d.status === 'online').length;
-    const nd = devs.filter(d => d.status === 'net_down').length;
-    const off = devs.filter(d => d.status === 'offline').length;
-    sumEl.textContent = `${devs.length} Total • ${on} Online • ${nd} Net Down • ${off} Offline`;
+    sumEl.textContent = `${devs.length} Total • ${onDevs.length} Online • ${ndDevs.length} Net Down • ${offDevs.length} Offline`;
   }
 
   if (devs.length === 0) {
-    svg.setAttribute('viewBox', '0 0 800 120');
-    svg.setAttribute('height', '120');
-    svg.innerHTML = `<text x="400" y="65" text-anchor="middle" fill="#64748b" font-size="13">No devices discovered yet. Connect LAN or add a network to render the flowchart.</text>`;
+    hostEl.innerHTML = `<div class="muted small" style="grid-column:1/-1;text-align:center;padding:24px;">No devices discovered yet. Connect LAN or add a network to visualize live flow.</div>`;
+    matrixEl.innerHTML = '';
     return;
   }
 
   const byId = new Map(devs.map(d => [d.device_id, d]));
   const hubs = devs.filter(d => (!d.parent_device_id || !byId.has(d.parent_device_id)) && devs.some(c => c.parent_device_id === d.device_id));
-  const primaryHub = hubs[0] || devs.find(d => ['router', 'switch', 'firewall'].includes(d.type)) || null;
-  const leafDevs = primaryHub ? devs.filter(d => d.device_id !== primaryHub.device_id) : devs;
-  const pods = buildSegmentPods(leafDevs, primaryHub ? primaryHub.device_id : '__ROOT__', 24);
+  const gw = hubs[0] || devs.find(d => ['router', 'switch', 'firewall'].includes(d.type)) || null;
+  const gwDown = gw && gw.status === 'net_down';
 
-  const podCols = pods.length <= 4 ? 1 : 2;
-  const podRows = Math.ceil(pods.length / podCols);
-  const podW = 240;
-  const podH = 66;
-  const podGapX = 266;
-  const podGapY = 82;
+  const healthPct = devs.length ? Math.round(((onDevs.length / Math.max(1, devs.length - offDevs.length)) * 1000)) / 10 : 100;
+  const r = 46;
+  const circ = 2 * Math.PI * r;
+  const onLen = devs.length ? (onDevs.length / devs.length) * circ : circ;
+  const ndLen = devs.length ? (ndDevs.length / devs.length) * circ : 0;
+  const offLen = devs.length ? (offDevs.length / devs.length) * circ : 0;
 
-  const col1X = 28;
-  const col2X = 330;
-  const col3X = col2X + (podCols === 2 ? podGapX + podW + 90 : podW + 105);
-  const totalH = Math.max(290, 48 + podRows * podGapY + 24);
-  const totalW = col3X + 235;
-  const midY = Math.round(totalH / 2);
+  const offPreview = offDevs.length
+    ? offDevs.slice(0, 2).map(d => d.name).join(', ') + (offDevs.length > 2 ? ` +${offDevs.length - 2}` : '')
+    : 'No devices offline';
+  const ndPreview = ndDevs.length
+    ? ndDevs.slice(0, 2).map(d => d.name).join(', ') + (ndDevs.length > 2 ? ` +${ndDevs.length - 2}` : '')
+    : 'Zero network or ping outages';
 
-  const ns = 'http://www.w3.org/2000/svg';
-  const mk = (tag, attrs) => {
-    const n = document.createElementNS(ns, tag);
-    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
-    return n;
+  hostEl.innerHTML = `
+    <div class="flow-gateway-card ${gwDown ? 'down' : ''}" id="dash-gw-card">
+      <div class="flow-gw-top">
+        <span class="flow-gw-badge">Core Gateway</span>
+        <span class="flow-pulse ${gwDown ? 'down' : ''}"></span>
+      </div>
+      <div class="flow-gw-name">${escapeHtml(gw ? gw.name : 'Company LAN')}</div>
+      <div class="mono small muted">${escapeHtml(gw ? gw.ip_address : 'All Interfaces')}</div>
+      <div class="flow-gw-meta">
+        <span>${gwDown ? '<strong style="color:#f87171;">NET DOWN</strong>' : `<strong style="color:#4ade80;">ONLINE</strong> • ${gw?.response_ms || 1}ms`}</span>
+        <span>${devs.length} endpoints</span>
+      </div>
+    </div>
+
+    <div class="flow-splines-col">
+      <svg width="64" height="106" viewBox="0 0 64 106">
+        <path d="M 0 53 C 28 53, 36 18, 64 18" fill="none" stroke="rgba(34,197,94,0.65)" stroke-width="2.2"/>
+        <path d="M 0 53 C 28 53, 36 53, 64 53" fill="none" stroke="${ndDevs.length ? 'rgba(239,68,68,0.85)' : 'rgba(100,116,139,0.4)'}" stroke-width="${ndDevs.length ? '2.4' : '1.5'}"/>
+        <path d="M 0 53 C 28 53, 36 88, 64 88" fill="none" stroke="rgba(148,163,184,0.55)" stroke-width="1.8" stroke-dasharray="4 3"/>
+      </svg>
+    </div>
+
+    <div class="flow-lanes">
+      <div class="flow-lane-card online" id="lane-online">
+        <div class="flow-lane-title" style="color:#4ade80;">Online (Working)</div>
+        <div class="flow-lane-num">${onDevs.length}</div>
+        <div class="flow-lane-sub">Avg ${avgLatency}ms${slowCount > 0 ? ` • <span style="color:#fbbf24;">${slowCount} slow</span>` : ''}</div>
+      </div>
+      <div class="flow-lane-card net-down ${ndDevs.length ? 'alerting' : ''}" id="lane-net-down">
+        <div class="flow-lane-title" style="color:#f87171;">Network Down</div>
+        <div class="flow-lane-num">${ndDevs.length}</div>
+        <div class="flow-lane-sub">${escapeHtml(ndPreview)}</div>
+      </div>
+      <div class="flow-lane-card offline" id="lane-offline">
+        <div class="flow-lane-title" style="color:#cbd5e1;">Offline (Off)</div>
+        <div class="flow-lane-num">${offDevs.length}</div>
+        <div class="flow-lane-sub">${escapeHtml(offPreview)}</div>
+      </div>
+    </div>
+
+    <div class="flow-donut-wrap">
+      <svg width="118" height="118" viewBox="0 0 118 118">
+        <circle cx="59" cy="59" r="${r}" fill="none" stroke="#1e293b" stroke-width="11"/>
+        <circle cx="59" cy="59" r="${r}" fill="none" stroke="#22c55e" stroke-width="11"
+          stroke-dasharray="${onLen.toFixed(1)} ${circ.toFixed(1)}" transform="rotate(-90 59 59)" stroke-linecap="round"/>
+        ${ndLen > 0 ? `<circle cx="59" cy="59" r="${r}" fill="none" stroke="#ef4444" stroke-width="11"
+          stroke-dasharray="${ndLen.toFixed(1)} ${circ.toFixed(1)}" stroke-dashoffset="${(-onLen).toFixed(1)}" transform="rotate(-90 59 59)"/>` : ''}
+        ${offLen > 0 ? `<circle cx="59" cy="59" r="${r}" fill="none" stroke="#64748b" stroke-width="11"
+          stroke-dasharray="${offLen.toFixed(1)} ${circ.toFixed(1)}" stroke-dashoffset="${(-(onLen + ndLen)).toFixed(1)}" transform="rotate(-90 59 59)"/>` : ''}
+        <text x="59" y="57" text-anchor="middle" fill="#f8fafc" font-size="18" font-weight="800">${healthPct}%</text>
+        <text x="59" y="73" text-anchor="middle" fill="#94a3b8" font-size="9.5" font-weight="600">NET HEALTH</text>
+      </svg>
+    </div>
+  `;
+
+  document.getElementById('dash-gw-card').onclick = () => gw ? locateAlertDevice(gw.device_id) : switchView('map');
+  document.getElementById('lane-online').onclick = () => { document.getElementById('map-crit-filter').value = 'active_net'; switchView('map'); };
+  document.getElementById('lane-net-down').onclick = () => { document.getElementById('map-crit-filter').value = 'issues'; switchView('map'); };
+  document.getElementById('lane-offline').onclick = () => {
+    const offCard = document.getElementById('offline-diagram-card');
+    if (offCard) offCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
   };
 
-  const defs = mk('defs', {});
-  defs.innerHTML = `
-    <marker id="dash-arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
-    </marker>
-    <marker id="dash-arrow-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#4ade80"/>
-    </marker>
-    <marker id="dash-arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#f87171"/>
-    </marker>
-    <marker id="dash-arrow-slate" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/>
-    </marker>
-  `;
-  svg.appendChild(defs);
-
-  const coreW = 225;
-  const coreH = 92;
-  const coreY = Math.round(midY - coreH / 2);
-  const coreRightX = col1X + coreW;
-  const coreCenterY = coreY + coreH / 2;
-
-  const onCount = devs.filter(d => d.status === 'online').length;
-  const ndCount = devs.filter(d => d.status === 'net_down').length;
-  const offCount = devs.filter(d => d.status === 'offline').length;
-  const outcomes = [
-    { label: 'ONLINE (WORKING)', count: onCount, color: '#4ade80', bg: 'rgba(34,197,94,0.12)', arrow: 'dash-arrow-green', filter: 'active_net', targetView: 'map' },
-    { label: 'NETWORK DOWN', count: ndCount, color: '#f87171', bg: 'rgba(239,68,68,0.12)', arrow: 'dash-arrow-red', filter: 'issues', targetView: 'map' },
-    { label: 'OFFLINE (DEVICE OFF)', count: offCount, color: '#cbd5e1', bg: 'rgba(100,116,139,0.16)', arrow: 'dash-arrow-slate', filter: 'offline_only', targetView: 'map' }
-  ];
-  const outW = 205;
-  const outH = 66;
-  const outStartY = Math.round(midY - (outcomes.length * 86 - 20) / 2);
-
-  const podCoords = pods.map((p, idx) => {
-    const c = Math.floor(idx / podRows);
-    const r = idx % podRows;
-    return {
-      pod: p,
-      x: col2X + c * podGapX,
-      y: Math.round((totalH - podRows * podGapY + 16) / 2) + r * podGapY
-    };
+  // Interactive Live Host Heatmap Matrix (sorted: Net Down first -> Offline -> Slow -> Online by IP)
+  const ordered = [...devs].sort((a, b) => {
+    const rank = (d) => d.status === 'net_down' ? 0 : d.status === 'offline' ? 1 : (d.status === 'online' && d.response_ms > slowMs) ? 2 : 3;
+    return rank(a) - rank(b) || ipSortValue(a.ip_address) - ipSortValue(b.ip_address);
   });
 
-  podCoords.forEach(({ pod, x, y }) => {
-    const py = y + podH / 2;
-    const isErr = pod.netDownCount > 0;
-    const busX = col1X + coreW + 38;
-    svg.appendChild(mk('path', {
-      d: `M ${coreRightX} ${coreCenterY} L ${busX} ${coreCenterY} L ${busX} ${py} L ${x - 2} ${py}`,
-      fill: 'none',
-      stroke: isErr ? 'rgba(248,113,113,0.7)' : 'rgba(56,189,248,0.45)',
-      'stroke-width': 1.6,
-      'marker-end': isErr ? 'url(#dash-arrow-red)' : 'url(#dash-arrow-blue)'
-    }));
+  matrixEl.innerHTML = ordered.map(d => {
+    const cls = (d.status === 'online' && d.response_ms > slowMs) ? 'warning' : d.status;
+    const statusText = d.status === 'online' ? `${d.response_ms}ms Online` : d.status === 'net_down' ? 'Network Down' : 'Offline';
+    return `<div class="matrix-tile ${escapeHtml(cls)}" data-id="${escapeHtml(d.device_id)}" title="${escapeHtml(d.name)} (${escapeHtml(d.ip_address)}) — ${statusText}"></div>`;
+  }).join('');
 
-    const collectorX = col3X - 44;
-    const targets = [];
-    if (pod.onlineCount > 0) targets.push(0);
-    if (pod.netDownCount > 0) targets.push(1);
-    if (pod.offlineCount > 0) targets.push(2);
-    for (const ti of targets) {
-      const oy = outStartY + ti * 86 + outH / 2;
-      svg.appendChild(mk('path', {
-        d: `M ${x + podW} ${py} C ${collectorX} ${py}, ${collectorX} ${oy}, ${col3X - 4} ${oy}`,
-        fill: 'none',
-        stroke: ti === 1 ? 'rgba(248,113,113,0.45)' : ti === 2 ? 'rgba(148,163,184,0.45)' : 'rgba(74,222,128,0.28)',
-        'stroke-width': 1.4,
-        'marker-end': `url(#${outcomes[ti].arrow})`
-      }));
-    }
+  matrixEl.querySelectorAll('.matrix-tile').forEach(tile => {
+    const dev = byId.get(tile.dataset.id);
+    if (!dev) return;
+    tile.addEventListener('mouseenter', () => {
+      if (previewEl) {
+        const st = dev.status === 'online' ? `ONLINE (${dev.response_ms}ms)` : dev.status === 'net_down' ? 'NETWORK DOWN' : 'OFFLINE';
+        previewEl.textContent = `${dev.name} • ${dev.ip_address} • ${st}`;
+      }
+    });
+    tile.addEventListener('click', () => locateAlertDevice(dev.device_id));
   });
-
-  const coreDown = primaryHub && primaryHub.status === 'net_down';
-  const coreG = mk('g', { transform: `translate(${col1X}, ${coreY})`, class: 'dash-flow-node' });
-  coreG.innerHTML = `
-    <rect class="flow-box" width="${coreW}" height="${coreH}" rx="12" fill="#111b2e" stroke="${coreDown ? '#f87171' : '#38bdf8'}" stroke-width="2"></rect>
-    <rect x="0" y="8" width="5" height="${coreH - 16}" rx="2.5" fill="${coreDown ? '#f87171' : '#4ade80'}"></rect>
-    <text x="18" y="27" fill="#7dd3fc" font-size="10.5" font-weight="700">CORE GATEWAY / LAN</text>
-    <text x="18" y="47" fill="#f8fafc" font-size="13.5" font-weight="700">${escapeHtml((primaryHub ? primaryHub.name : 'Company Network').slice(0, 22))}</text>
-    <text x="18" y="66" fill="#94a3b8" font-size="11.5" font-family="monospace">${escapeHtml(primaryHub ? primaryHub.ip_address : 'All Subnets')}</text>
-    <text x="${coreW - 14}" y="78" text-anchor="end" fill="${coreDown ? '#f87171' : '#4ade80'}" font-size="11" font-weight="700">${coreDown ? 'NET DOWN' : `${primaryHub?.response_ms || 1}ms • ONLINE`}</text>
-  `;
-  coreG.onclick = () => {
-    if (primaryHub) locateAlertDevice(primaryHub.device_id);
-    else switchView('map');
-  };
-  svg.appendChild(coreG);
-
-  podCoords.forEach(({ pod, x, y }) => {
-    const borderCol = pod.netDownCount > 0 ? '#f87171' : pod.offlineCount > 0 ? '#94a3b8' : 'rgba(34,197,94,0.55)';
-    const g = mk('g', { transform: `translate(${x}, ${y})`, class: 'dash-flow-node' });
-    const pctOn = pod.devices.length ? (pod.onlineCount / pod.devices.length) * (podW - 24) : 0;
-    const pctNd = pod.devices.length ? (pod.netDownCount / pod.devices.length) * (podW - 24) : 0;
-    g.innerHTML = `
-      <rect class="flow-box" width="${podW}" height="${podH}" rx="10" fill="#111b2e" stroke="${borderCol}" stroke-width="1.5"></rect>
-      <text x="12" y="21" fill="#f8fafc" font-size="12" font-weight="700">${escapeHtml(pod.title.slice(0, 25))}</text>
-      <text x="12" y="38" fill="#94a3b8" font-size="10.5" font-family="monospace">${escapeHtml(pod.subtitle)}</text>
-      <text x="${podW - 12}" y="21" text-anchor="end" fill="#4ade80" font-size="11" font-weight="700">${pod.onlineCount}/${pod.devices.length} Up</text>
-      <text x="${podW - 12}" y="38" text-anchor="end" fill="${pod.netDownCount > 0 ? '#f87171' : '#94a3b8'}" font-size="10">${pod.netDownCount > 0 ? `${pod.netDownCount} Net Down` : pod.offlineCount > 0 ? `${pod.offlineCount} Offline` : `${pod.avgMs}ms avg`}</text>
-      <rect x="12" y="49" width="${podW - 24}" height="6" rx="3" fill="#1e293b"></rect>
-      <rect x="12" y="49" width="${Math.round(pctOn)}" height="6" rx="3" fill="#22c55e"></rect>
-      ${pctNd > 0 ? `<rect x="${12 + Math.round(pctOn)}" y="49" width="${Math.round(pctNd)}" height="6" rx="3" fill="#ef4444"></rect>` : ''}
-    `;
-    g.onclick = () => {
-      state.mapFlowMode = 'pods';
-      state.expandedPods.clear();
-      state.expandedPods.add(pod.podId);
-      switchView('map');
-    };
-    svg.appendChild(g);
-  });
-
-  outcomes.forEach((o, i) => {
-    const oy = outStartY + i * 86;
-    const g = mk('g', { transform: `translate(${col3X}, ${oy})`, class: 'dash-flow-node' });
-    g.innerHTML = `
-      <rect class="flow-box" width="${outW}" height="${outH}" rx="10" fill="${o.bg}" stroke="${o.color}" stroke-width="1.6"></rect>
-      <text x="14" y="24" fill="${o.color}" font-size="10.5" font-weight="700">${o.label}</text>
-      <text x="14" y="49" fill="#f8fafc" font-size="22" font-weight="700">${o.count}</text>
-      <text x="${outW - 12}" y="47" text-anchor="end" fill="#94a3b8" font-size="11">View &#8594;</text>
-    `;
-    g.onclick = () => {
-      document.getElementById('map-crit-filter').value = o.filter;
-      switchView(o.targetView);
-    };
-    svg.appendChild(g);
-  });
-
-  svg.setAttribute('viewBox', `0 0 ${totalW} ${totalH}`);
-  svg.setAttribute('width', totalW);
-  svg.setAttribute('height', totalH);
 }
 
 const dashFlowBtn = document.getElementById('dash-open-flowchart-btn');
@@ -1401,23 +1351,29 @@ function renderNetworkMap() {
           const isOpen = state.expandedPods.has(pod.podId);
           if (isOpen) expandedHere.push(pp);
 
-          const stroke = pod.netDownCount > 0 ? '#f87171' : pod.offlineCount > 0 ? '#94a3b8' : 'rgba(34,197,94,0.55)';
+          const stroke = pod.netDownCount > 0 ? '#f87171' : pod.offlineCount > 0 ? '#94a3b8' : 'rgba(34,197,94,0.5)';
           const pg = mkSvg('g', { class: 'flow-pod-node', transform: `translate(${x}, ${y})` });
-          const pctOn = pod.devices.length ? Math.round((pod.onlineCount / pod.devices.length) * (podW - 28)) : 0;
-          const pctNd = pod.devices.length ? Math.round((pod.netDownCount / pod.devices.length) * (podW - 28)) : 0;
+          const ledsHtml = pod.devices.slice(0, 24).map((dev, li) => {
+            const lc = li % 12;
+            const lr = Math.floor(li / 12);
+            const lx = 16 + lc * 18;
+            const ly = 44 + lr * 13;
+            const col = dev.status === 'net_down' ? '#ef4444' : dev.status === 'offline' ? '#475569' : (dev.status === 'online' && dev.response_ms > slowMs) ? '#f59e0b' : '#22c55e';
+            return `<rect x="${lx}" y="${ly}" width="11" height="8" rx="2" fill="${col}"><title>${escapeHtml(dev.name)} (${escapeHtml(dev.ip_address)})</title></rect>`;
+          }).join('');
           pg.innerHTML = `
-            <rect class="pod-card" width="${podW}" height="${podH}" rx="11" fill="#111b2e" stroke="${stroke}" stroke-width="${isOpen ? 2.4 : 1.7}"></rect>
-            <rect x="0" y="8" width="4" height="${podH - 16}" rx="2" fill="${pod.netDownCount > 0 ? '#f87171' : '#4ade80'}"></rect>
-            <text x="14" y="24" fill="#f8fafc" font-size="13" font-weight="700">${escapeHtml(pod.title.slice(0, 22))}</text>
-            <text x="14" y="42" fill="#94a3b8" font-size="11" font-family="monospace">${escapeHtml(pod.subtitle)}</text>
-            <text x="14" y="61" fill="#4ade80" font-size="11" font-weight="700">${pod.onlineCount} Online</text>
-            <text x="92" y="61" fill="${pod.netDownCount > 0 ? '#f87171' : '#64748b'}" font-size="10.5">${pod.netDownCount} Net Down</text>
-            <text x="180" y="61" fill="#cbd5e1" font-size="10.5">${pod.offlineCount} Off</text>
-            <rect x="14" y="71" width="${podW - 28}" height="6" rx="3" fill="#1e293b"></rect>
-            <rect x="14" y="71" width="${pctOn}" height="6" rx="3" fill="#22c55e"></rect>
-            ${pctNd > 0 ? `<rect x="${14 + pctOn}" y="71" width="${pctNd}" height="6" rx="3" fill="#ef4444"></rect>` : ''}
-            <rect x="${podW / 2 - 54}" y="${podH - 14}" width="108" height="20" rx="10" fill="${isOpen ? '#2563eb' : '#1e293b'}" stroke="#475569"></rect>
-            <text x="${podW / 2}" y="${podH - 1}" text-anchor="middle" fill="#f8fafc" font-size="10" font-weight="700">${isOpen ? '− Collapse Pod' : `+ Open ${pod.devices.length} Devices`}</text>
+            <rect class="pod-card" width="${podW}" height="${podH}" rx="12" fill="#0f172a" stroke="${stroke}" stroke-width="${isOpen ? 2.4 : 1.5}"></rect>
+            <rect x="0" y="0" width="${podW}" height="3" rx="1.5" fill="${pod.netDownCount > 0 ? '#ef4444' : '#22c55e'}"></rect>
+            <text x="16" y="23" fill="#f8fafc" font-size="12.5" font-weight="700">${escapeHtml(pod.title.slice(0, 20))}</text>
+            <rect x="${podW - 102}" y="9" width="90" height="19" rx="9.5" fill="rgba(56,189,248,0.12)" stroke="rgba(56,189,248,0.35)" stroke-width="0.8"></rect>
+            <text x="${podW - 57}" y="22" text-anchor="middle" fill="#7dd3fc" font-size="9.5" font-family="monospace" font-weight="700">${escapeHtml(pod.subtitle.replace(/\s*\(.*/, '').slice(0, 13))}</text>
+            ${ledsHtml}
+            <text x="16" y="84" fill="#4ade80" font-size="10.5" font-weight="700">${pod.onlineCount} On</text>
+            <text x="64" y="84" fill="${pod.netDownCount > 0 ? '#f87171' : '#64748b'}" font-size="10.5">${pod.netDownCount} Down</text>
+            <text x="120" y="84" fill="#cbd5e1" font-size="10.5">${pod.offlineCount} Off</text>
+            <text x="${podW - 14}" y="84" text-anchor="end" fill="#94a3b8" font-size="10">${pod.avgMs}ms avg</text>
+            <rect x="${podW / 2 - 54}" y="${podH - 13}" width="108" height="20" rx="10" fill="${isOpen ? '#2563eb' : '#1e293b'}" stroke="#475569"></rect>
+            <text x="${podW / 2}" y="${podH}" text-anchor="middle" fill="#f8fafc" font-size="10" font-weight="700">${isOpen ? '− Close View' : `+ Inspect ${pod.devices.length}`}</text>
           `;
           pg.addEventListener('mousedown', (e) => e.stopPropagation());
           pg.addEventListener('click', (e) => {
