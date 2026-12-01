@@ -201,7 +201,7 @@ function connectSSE() {
     if (idx >= 0) state.devices[idx] = { ...state.devices[idx], ...device };
     else state.devices.push(device);
     clearTimeout(mapRenderDebounce);
-    mapRenderDebounce = setTimeout(() => renderNetworkMap(), 300);
+    mapRenderDebounce = setTimeout(() => { renderNetworkMap(); renderOfflineDiagram(); }, 300);
     if (state.selectedDeviceId === device.device_id) populateInspector(device);
   });
 
@@ -369,6 +369,7 @@ async function loadDevices() {
   state.devices = await api('/api/devices');
   populateDropdowns();
   renderDevicesTable();
+  renderOfflineDiagram();
   renderNetworkMap();
 }
 
@@ -551,6 +552,8 @@ function getFilteredMapDevices() {
   let devs = state.devices.filter(d => {
     if (netF && d.network_id !== netF) return false;
     if (zoneF && (d.zone || 'General') !== zoneF) return false;
+    if (critF === 'active_net' && d.status === 'offline') return false;
+    if (critF === 'offline_only' && d.status !== 'offline') return false;
     if (critF === 'critical' && d.criticality !== 'critical') return false;
     if (critF === 'issues' && !(d.status === 'net_down' || (d.status === 'online' && d.response_ms > slowMs))) return false;
     return true;
@@ -734,6 +737,182 @@ function fitMapToScreen() {
   state.map.tx = Math.round((cw - (maxX - minX) * state.map.scale) / 2 - minX * state.map.scale);
   state.map.ty = Math.round((ch - (maxY - minY) * state.map.scale) / 2 - minY * state.map.scale);
   applyMapTransform();
+}
+
+function renderOfflineDiagram() {
+  const svg = document.getElementById('offline-diagram-svg');
+  const emptyEl = document.getElementById('offline-diagram-empty');
+  const countBadge = document.getElementById('offline-diagram-count');
+  if (!svg || !emptyEl || !countBadge) return;
+
+  const offlineDevs = state.devices
+    .filter(d => d.status === 'offline')
+    .sort((a, b) => (a.zone || '').localeCompare(b.zone || '') || ipSortValue(a.ip_address) - ipSortValue(b.ip_address));
+
+  countBadge.textContent = `${offlineDevs.length} Offline`;
+  svg.innerHTML = '';
+
+  if (offlineDevs.length === 0) {
+    svg.style.display = 'none';
+    emptyEl.classList.remove('hidden');
+    return;
+  }
+  svg.style.display = 'block';
+  emptyEl.classList.add('hidden');
+
+  const devById = new Map(state.devices.map(d => [d.device_id, d]));
+  // Group offline devices by parent router/switch (or Zone if standalone)
+  const groupsMap = new Map();
+  for (const d of offlineDevs) {
+    const parent = d.parent_device_id ? devById.get(d.parent_device_id) : null;
+    const key = parent ? parent.device_id : `ZONE:${d.zone || 'General'}`;
+    if (!groupsMap.has(key)) {
+      groupsMap.set(key, {
+        key,
+        parent,
+        label: parent ? parent.name : (d.zone || 'General'),
+        subLabel: parent ? parent.ip_address : 'Zone / Unlinked Endpoints',
+        parentStatus: parent ? parent.status : 'online',
+        items: []
+      });
+    }
+    groupsMap.get(key).items.push(d);
+  }
+
+  const cardW = 196;
+  const cardH = 74;
+  const gapX = 224;
+  const gapY = 104;
+  const spineGap = 36;
+  const maxCols = 4;
+
+  let curY = 20;
+  let maxSvgW = 680;
+  const ns = 'http://www.w3.org/2000/svg';
+  const el = (tag, attrs) => {
+    const n = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
+    return n;
+  };
+
+  for (const grp of groupsMap.values()) {
+    const cols = Math.min(maxCols, grp.items.length);
+    const multiRowEven = cols >= 2 && cols % 2 === 0 && grp.items.length > cols;
+    const midCol = cols / 2;
+    const blockStartX = 28;
+    const leafStartY = curY + 114;
+
+    const childPositions = grp.items.map((d, idx) => {
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const shift = multiRowEven && col >= midCol ? spineGap : 0;
+      return { dev: d, x: blockStartX + col * gapX + shift, y: leafStartY + row * gapY, col, row };
+    });
+
+    const minX = childPositions[0].x;
+    const maxCardRight = Math.max(...childPositions.map(c => c.x + cardW));
+    maxSvgW = Math.max(maxSvgW, maxCardRight + 32);
+
+    // Center parent hub directly above the group block
+    const hubW = 224;
+    const hubH = 60;
+    const hubX = Math.round((minX + maxCardRight) / 2 - hubW / 2);
+    const hubY = curY;
+    const px = hubX + hubW / 2;
+    const py = hubY + hubH;
+
+    // Draw orthogonal slate backbone + horizontal distribution rails
+    const rows = [];
+    for (const cp of childPositions) {
+      if (!rows[cp.row]) rows[cp.row] = [];
+      rows[cp.row].push(cp);
+    }
+
+    if (rows.length === 1) {
+      const railY = Math.round((py + rows[0][0].y) / 2);
+      const xs = rows[0].map(c => c.x + cardW / 2);
+      svg.appendChild(el('path', { d: `M ${px} ${py} L ${px} ${railY}`, stroke: '#475569', 'stroke-width': 2, fill: 'none' }));
+      if (Math.max(...xs) > Math.min(...xs)) {
+        svg.appendChild(el('path', { d: `M ${Math.min(px, ...xs)} ${railY} L ${Math.max(px, ...xs)} ${railY}`, stroke: '#475569', 'stroke-width': 1.6, fill: 'none' }));
+      }
+      for (const cp of rows[0]) {
+        const kx = cp.x + cardW / 2;
+        svg.appendChild(el('path', { d: `M ${kx} ${railY} L ${kx} ${cp.y}`, stroke: '#475569', 'stroke-width': 1.6, fill: 'none' }));
+      }
+    } else {
+      let spineX = px;
+      const overlaps = childPositions.some(c => spineX >= c.x - 8 && spineX <= c.x + cardW + 8);
+      if (overlaps) spineX = minX - 18;
+      const firstRailY = Math.min(py + 18, rows[0][0].y - 18);
+      const lastRailY = rows[rows.length - 1][0].y - 18;
+
+      const trunkD = spineX === px
+        ? `M ${px} ${py} L ${px} ${lastRailY}`
+        : `M ${px} ${py} L ${px} ${firstRailY} L ${spineX} ${firstRailY} L ${spineX} ${lastRailY}`;
+      svg.appendChild(el('path', { d: trunkD, stroke: '#475569', 'stroke-width': 2, fill: 'none' }));
+
+      for (const r of rows) {
+        const railY = r[0].y - 18;
+        const rxs = r.map(c => c.x + cardW / 2);
+        svg.appendChild(el('path', {
+          d: `M ${Math.min(spineX, ...rxs)} ${railY} L ${Math.max(spineX, ...rxs)} ${railY}`,
+          stroke: '#475569', 'stroke-width': 1.6, fill: 'none'
+        }));
+        for (const cp of r) {
+          const kx = cp.x + cardW / 2;
+          svg.appendChild(el('path', { d: `M ${kx} ${railY} L ${kx} ${cp.y}`, stroke: '#475569', 'stroke-width': 1.6, fill: 'none' }));
+        }
+      }
+    }
+
+    // Hub card (Parent Router / Zone)
+    const hubStroke = grp.parentStatus === 'online' ? 'rgba(34, 197, 94, 0.55)' : '#475569';
+    const hubDot = grp.parentStatus === 'online' ? '#4ade80' : '#94a3b8';
+    const hubG = el('g', { transform: `translate(${hubX}, ${hubY})`, class: grp.parent ? 'offline-node' : '' });
+    hubG.innerHTML = `
+      <rect class="node-card" width="${hubW}" height="${hubH}" rx="10" fill="#131e33" stroke="${hubStroke}" stroke-width="1.6"></rect>
+      <circle cx="15" cy="21" r="4.5" fill="${hubDot}"></circle>
+      <text x="27" y="24" fill="#f8fafc" font-size="12.5" font-weight="700">${escapeHtml(grp.label.slice(0, 22))}</text>
+      <text x="15" y="44" fill="#94a3b8" font-size="10.5" font-family="monospace">${escapeHtml(grp.subLabel)}</text>
+      <text x="${hubW - 12}" y="44" text-anchor="end" fill="#cbd5e1" font-size="10" font-weight="700">${grp.items.length} off</text>
+    `;
+    if (grp.parent) hubG.onclick = () => locateAlertDevice(grp.parent.device_id);
+    svg.appendChild(hubG);
+
+    // Offline leaf cards
+    for (const cp of childPositions) {
+      const d = cp.dev;
+      const g = el('g', { transform: `translate(${cp.x}, ${cp.y})`, class: 'offline-node' });
+      const seenTxt = d.last_seen ? formatTime(d.last_seen).split(',')[0] : 'Not seen';
+      g.innerHTML = `
+        <rect class="node-card" width="${cardW}" height="${cardH}" rx="9" fill="#0f172a" stroke="#475569" stroke-width="1.4"></rect>
+        <rect x="0" y="6" width="4" height="${cardH - 12}" rx="2" fill="#64748b"></rect>
+        <circle cx="15" cy="20" r="4" fill="#94a3b8"></circle>
+        <text x="26" y="23" fill="#e2e8f0" font-size="12" font-weight="700">${escapeHtml(d.name.slice(0, 18))}</text>
+        <text x="14" y="40" fill="#94a3b8" font-size="10.5" font-family="monospace">${escapeHtml(d.ip_address)}</text>
+        <text x="14" y="59" fill="#64748b" font-size="10">${escapeHtml((d.zone || 'General').slice(0, 13))}</text>
+        <rect x="${cardW - 66}" y="47" width="56" height="18" rx="5" fill="rgba(100,116,139,0.22)" stroke="#64748b" stroke-width="0.8"></rect>
+        <text x="${cardW - 38}" y="59" text-anchor="middle" fill="#cbd5e1" font-size="9" font-weight="700">OFFLINE</text>
+      `;
+      g.title = `${d.name} (${d.ip_address}) • Last seen: ${seenTxt}`;
+      g.onclick = () => locateAlertDevice(d.device_id);
+      svg.appendChild(g);
+    }
+
+    curY = leafStartY + rows.length * gapY + 24;
+  }
+
+  svg.setAttribute('viewBox', `0 0 ${maxSvgW} ${curY}`);
+  svg.setAttribute('width', maxSvgW);
+  svg.setAttribute('height', curY);
+}
+
+const offlineMapBtn = document.getElementById('offline-open-map-btn');
+if (offlineMapBtn) {
+  offlineMapBtn.onclick = () => {
+    document.getElementById('map-crit-filter').value = 'offline_only';
+    switchView('map');
+  };
 }
 
 function renderNetworkMap() {

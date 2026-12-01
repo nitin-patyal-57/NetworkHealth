@@ -185,6 +185,24 @@
           </div>
         </div>
 
+        <!-- Separate Offline Devices Diagram -->
+        <div class="card" id="offline-diagram-card">
+          <div class="card-head-row">
+            <div>
+              <h3>Offline Devices Diagram (Powered Off / Disconnected)</h3>
+              <p class="muted small" style="margin:2px 0 0;">Shows powered-off / disconnected endpoints separately from Network Down outages. Click any node to inspect or Wake-on-LAN.</p>
+            </div>
+            <div class="header-actions">
+              <span id="offline-diagram-count" class="status-pill offline">0 Offline</span>
+              <button id="offline-open-map-btn" class="btn btn-secondary btn-sm">Open Offline on Map</button>
+            </div>
+          </div>
+          <div id="offline-diagram-wrap" class="offline-diagram-wrap">
+            <svg id="offline-diagram-svg" class="offline-diagram-svg"></svg>
+            <div id="offline-diagram-empty" class="muted small hidden">0 Offline devices — all monitored devices are currently Online or experiencing Network Down.</div>
+          </div>
+        </div>
+
         <div class="card">
           <div class="card-head-row">
             <h3>Active Critical &amp; Production Incidents</h3>
@@ -215,10 +233,12 @@
             <input type="text" id="map-search-focus" class="text-input" placeholder="Find IP / name / owner (Enter)..." />
             <select id="map-network-filter" class="select-input"><option value="">All Networks</option></select>
             <select id="map-zone-filter" class="select-input"><option value="">All Zones / Lines</option></select>
-            <select id="map-crit-filter" class="select-input" style="min-width:130px;">
-              <option value="">All Tiers</option>
+            <select id="map-crit-filter" class="select-input" style="min-width:155px;">
+              <option value="">All Devices</option>
+              <option value="active_net">Online + Net Down (Hide Offline)</option>
+              <option value="offline_only">Offline Devices Only</option>
               <option value="critical">Critical / Prod Only</option>
-              <option value="issues">Issues Only</option>
+              <option value="issues">Network Down / Slow Only</option>
             </select>
             <button id="map-add-device-btn" class="btn btn-secondary btn-sm">+ Add Device</button>
           </div>
